@@ -14,22 +14,61 @@ const initial = computed(() => props.name.trim().slice(0, 1) || '？')
 </script>
 
 <template>
-  <div class="row" :class="{ self: props.self }">
-    <div v-if="!props.self" class="avatar">
-      <img v-if="avatar" :src="avatar" :alt="name" />
-      <span v-else>{{ initial }}</span>
-    </div>
-    <div class="body">
-      <div class="meta">
-        <span class="name">{{ props.self ? '我' : name }}</span>
-        <span v-if="action" class="action">{{ action }}</span>
+  <div class="speech">
+    <p v-if="action" class="action-box">
+      <span v-if="!props.self" class="action-name">{{ name }}</span>
+      <span class="action-text">{{ action }}</span>
+    </p>
+    <div class="row" :class="{ self: props.self }">
+      <div v-if="!props.self" class="avatar">
+        <img v-if="avatar" :src="avatar" :alt="name" />
+        <span v-else>{{ initial }}</span>
       </div>
-      <div class="bubble">{{ text }}</div>
+      <div class="body">
+        <div class="meta">
+          <span class="name">{{ props.self ? '我' : name }}</span>
+        </div>
+        <div class="bubble">{{ text }}</div>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.speech {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.action-box {
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(680px, 86%);
+  margin: 0 auto;
+  padding: 5px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.65;
+  text-align: center;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.action-text {
+  text-align: center;
+}
+
+.action-name {
+  color: var(--accent);
+}
 .row {
   display: flex;
   gap: 10px;
@@ -94,11 +133,6 @@ const initial = computed(() => props.name.trim().slice(0, 1) || '？')
 .name {
   font-size: 12px;
   color: var(--accent);
-}
-
-.action {
-  font-size: 12px;
-  color: var(--text-faint);
 }
 
 .bubble {

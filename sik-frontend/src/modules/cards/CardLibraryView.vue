@@ -121,6 +121,15 @@ function openCard(card: SikCardMeta) {
   }
 }
 
+function exportCard(cardId: string) {
+  const a = document.createElement('a')
+  a.href = `/api/sik/${encodeURIComponent(cardId)}/export`
+  a.download = `${cardId}.sik`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
 function askDelete(card: SikCardMeta) {
   pendingDelete.value = card
 }
@@ -224,7 +233,12 @@ function rows(card: SikCard) {
                 <span v-for="t in (c.tags || []).slice(0, 4)" :key="t" class="tag">{{ t }}</span>
               </div>
             </div>
-            <button class="btn btn-danger btn-sm del" @click.stop="askDelete(c)">删除</button>
+            <span class="card-actions">
+              <button class="btn btn-ghost btn-sm" title="下载这张 .sik 卡" @click.stop="exportCard(c.card_id)">
+                导出
+              </button>
+              <button class="btn btn-danger btn-sm" @click.stop="askDelete(c)">删除</button>
+            </span>
           </li>
         </ul>
       </section>
@@ -269,6 +283,7 @@ function rows(card: SikCard) {
               </section>
             </div>
             <footer class="d-foot">
+              <button class="btn btn-ghost" @click="exportCard(detail.meta.card_id)">导出 .sik</button>
               <button class="btn btn-danger" @click="askDeleteFromDetail">删除这张卡</button>
               <button class="btn btn-ghost" @click="detail = null">关闭</button>
             </footer>
@@ -461,6 +476,14 @@ function rows(card: SikCard) {
   position: absolute;
   top: 12px;
   right: 12px;
+}
+
+.card-actions {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 6px;
 }
 
 .id-line {

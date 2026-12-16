@@ -16,14 +16,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from src.core.exceptions import E_BAD_REQUEST, AppError
 from src.core.schemas.world import WorldEntry
 from src.core.settings import settings
+from src.utils.world_paths import check_world_id
 
 FRONT_MATTER_RE = re.compile(r"^---[ \t]*\n(.*?)\n---[ \t]*\n", re.S)
 BLOCK_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
 CORE_IMPORTANCE = 4
 CORE_MAX_CHARS = 600
 SEARCH_MAX_CHARS = 1200
+_MD_NAME_RE = re.compile(r'^[^\\/:*?"<>|\r\n]{1,80}\.md$', re.I)
+STARTER_MD_NAME = "01-世界基调.md"
 
 DEMO_CORE = (
     "低魔法世界，边境小镇；魔力稀薄，剑与弩仍是主要武力；"
@@ -94,6 +98,14 @@ def _summarize(text: str, limit: int = 80) -> str:
     return flat[:limit]
 
 
+def safe_md_name(filename: str) -> str:
+    """世界观导入：只取 basename，必须 .md，字符集白名单。"""
+    name = (filename or "").strip().replace("\\", "/").split("/")[-1].strip()
+    if not _MD_NAME_RE.match(name):
+        raise AppError(E_BAD_REQUEST, "只能导入 .md 文件，且文件名不能含路径或特殊字符")
+    return name
+
+
 def _keywords(query: str) -> list[str]:
     q = (query or "").strip().lower()
     if not q:
@@ -143,6 +155,26 @@ class WorldService:
             return 0
         return len(list(path.glob("*.sik")))
 
+    def _describe_world(self, path: Path) -> dict | None:
+        files = sorted(path.glob("*.md"))
+        cards = sorted((path / "cards").glob("*.sik")) if (path / "cards").is_dir() else []
+        if not files and not cards:
+            return None
+        entries = self._load(path.name) if files else []
+        meta: dict[str, Any] = {}
+        if files:
+            meta, _ = parse_front_matter(files[0].read_text(encoding="utf-8"))
+        stamps = [p.stat().st_mtime for p in [*files, *cards]] or [path.stat().st_mtime]
+        return {
+            "world_id": path.name,
+            "name": str(meta.get("world") or meta.get("name") or path.name),
+            "file_count": len(files),
+            "entry_count": len(entries),
+            "core_count": sum(1 for e in entries if e.importance >= CORE_IMPORTANCE),
+            "card_count": len(cards),
+            "updated_at": datetime.fromtimestamp(max(stamps)).isoformat(timespec="seconds"),
+        }
+
     def list_worlds(self) -> list[dict]:
         """扫描 worlds 目录，列出可用世界书（供前端新建会话下拉选择）。
 
@@ -155,25 +187,52 @@ class WorldService:
         for path in sorted(self._worlds_dir.iterdir()):
             if not path.is_dir():
                 continue
-            files = sorted(path.glob("*.md"))
-            cards = sorted((path / "cards").glob("*.sik")) if (path / "cards").is_dir() else []
-            if not files and not cards:
-                continue
-            entries = self._load(path.name) if files else []
-            meta: dict[str, Any] = {}
-            if files:
-                meta, _ = parse_front_matter(files[0].read_text(encoding="utf-8"))
-            stamps = [p.stat().st_mtime for p in [*files, *cards]] or [path.stat().st_mtime]
-            out.append({
-                "world_id": path.name,
-                "name": str(meta.get("world") or meta.get("name") or path.name),
-                "file_count": len(files),
-                "entry_count": len(entries),
-                "core_count": sum(1 for e in entries if e.importance >= CORE_IMPORTANCE),
-                "card_count": len(cards),
-                "updated_at": datetime.fromtimestamp(max(stamps)).isoformat(timespec="seconds"),
-            })
+            row = self._describe_world(path)
+            if row:
+                out.append(row)
         return out
+
+    # ---- 写：新建世界 / 导入 md ----
+    def create_world(self, world_id: str, name: str = "") -> dict:
+        wid = check_world_id(world_id)
+        path = self._world_path(wid)
+        if path.exists():
+            raise AppError(E_BAD_REQUEST, f"世界已存在：{wid}")
+        (path / "cards").mkdir(parents=True, exist_ok=True)
+        title = (name or wid).strip()[:60]
+        starter = (
+            "---\n"
+            f"title: {title}\n"
+            f"world: {title}\n"
+            "importance: 5\n"
+            "tags: [世界, 设定]\n"
+            "---\n"
+            f"# {title}\n\n"
+            "## 世界基调\n"
+            "（写下这个世界的基本规则：魔力、势力、地理、货币、时间……）\n\n"
+            "## 主要地点\n"
+            "（写下地点的名字与氛围；`##` 标题会被切成一则世界书条目。）\n"
+        )
+        (path / STARTER_MD_NAME).write_text(starter, encoding="utf-8")
+        self._cache.pop(str(path), None)
+        row = self._describe_world(path)
+        assert row is not None
+        return row
+
+    def import_markdown(self, world_id: str, filename: str,
+                        raw: str, *, overwrite: bool = False) -> dict:
+        wid = check_world_id(world_id)
+        name = safe_md_name(filename)
+        path = self._world_path(wid)
+        path.mkdir(parents=True, exist_ok=True)
+        target = path / name
+        if target.exists() and not overwrite:
+            raise AppError(E_BAD_REQUEST,
+                           f"同名条目文件已存在：{name}（勾选覆盖后可重新导入）")
+        target.write_text(raw, encoding="utf-8")
+        self._cache.pop(str(path), None)
+        entries = parse_markdown(raw, name)
+        return {"world_id": wid, "file": name, "entry_count": len(entries)}
 
     # ---- 三层加载 ----
     async def load_core(self, world_id: str | None) -> str:

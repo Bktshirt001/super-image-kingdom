@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Form, UploadFile
+from fastapi.responses import Response
 
 from src.api.deps import container
 from src.core.di import Container
@@ -57,6 +60,22 @@ async def get_card(card_id: str, c: Container = Depends(container)) -> dict:
     payload = card.model_dump(by_alias=True, mode="json")
     return {"ok": True, "card": payload,
             "path": meta["file_path"] if meta else ""}
+
+
+@router.get("/{card_id}/export")
+async def export_card(card_id: str, c: Container = Depends(container)) -> Response:
+    meta = await c.sik.meta_of(card_id)
+    if not meta:
+        raise NotFoundError(E_SIK_NO_CARD, "卡不存在")
+    path = Path(meta["file_path"])
+    if not path.is_file():
+        raise NotFoundError(E_SIK_NO_CARD, "卡文件不存在")
+    filename = f"{card_id}.sik"
+    return Response(
+        content=path.read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.delete("/{card_id}")

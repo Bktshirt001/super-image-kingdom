@@ -34,6 +34,12 @@ const router = createRouter({
       meta: { title: '角色卡' },
     },
     {
+      path: '/worlds',
+      name: 'worlds',
+      component: () => import('../modules/worlds/WorldBookView.vue'),
+      meta: { title: '世界书' },
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('../modules/settings/SettingsView.vue'),

@@ -9,6 +9,7 @@ const introVisible = ref(false)
 const navItems = [
   { key: 'sessions', label: '会话', to: '/' },
   { key: 'cards', label: '角色卡', to: '/cards' },
+  { key: 'worlds', label: '世界书', to: '/worlds' },
   { key: 'settings', label: '设置', to: '/settings' },
 ]
 

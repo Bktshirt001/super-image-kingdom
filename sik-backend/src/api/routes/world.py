@@ -1,21 +1,37 @@
-"""世界观路由：列出可用世界书 / 条目概览。
+"""世界观路由：列出可用世界书 / 条目概览 / 新建世界 / 导入 md。
 
-世界书是 `data/worlds/<world_id>/*.md`（front matter + `## 块`），本路由只读。
+世界书是 `data/worlds/<world_id>/*.md`（front matter + `## 块`），
+与 `cards/<card_id>.sik` 同目录。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, Form, UploadFile
+from pydantic import BaseModel, Field
 
 from src.api.deps import container
 from src.core.di import Container
+from src.core.exceptions import E_BAD_REQUEST, AppError
 from src.utils.world_paths import check_world_id
 
 router = APIRouter(prefix="/api/worlds", tags=["world"])
 
+MAX_MD_BYTES = 2 * 1024 * 1024
+
+
+class CreateWorldIn(BaseModel):
+    world_id: str = Field(min_length=1, max_length=40)
+    name: str = Field(default="", max_length=60)
+
 
 def _check_world_id(world_id: str) -> str:
     return check_world_id(world_id)
+
+
+def _world_exists(c: Container, world_id: str) -> bool:
+    if world_id == "demo":
+        return True
+    return any(w["world_id"] == world_id for w in c.world.list_worlds())
 
 
 @router.get("")
@@ -40,6 +56,38 @@ async def list_worlds(c: Container = Depends(container)) -> dict:
     return {"items": items, "count": len(items)}
 
 
+@router.post("")
+async def create_world(body: CreateWorldIn, c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(body.world_id)
+    if _world_exists(c, wid):
+        raise AppError(E_BAD_REQUEST, f"世界已存在：{wid}")
+    row = c.world.create_world(wid, body.name)
+    return {"ok": True, "world": row}
+
+
+@router.post("/{world_id}/import")
+async def import_markdown(world_id: str, file: UploadFile = File(...),
+                          overwrite: bool = Form(default=False),
+                          c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    if not _world_exists(c, wid):
+        raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+    data = await file.read()
+    if not data:
+        raise AppError(E_BAD_REQUEST, "空文件")
+    if len(data) > MAX_MD_BYTES:
+        raise AppError(E_BAD_REQUEST, "文件超过 2MB")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AppError(E_BAD_REQUEST, "文件必须是 UTF-8 编码的文本") from exc
+    if not text.strip():
+        raise AppError(E_BAD_REQUEST, "空文件")
+    row = c.world.import_markdown(wid, file.filename or "entry.md", text,
+                                  overwrite=overwrite)
+    return {"ok": True, **row}
+
+
 @router.get("/{world_id}")
 async def get_world(world_id: str, c: Container = Depends(container)) -> dict:
     wid = _check_world_id(world_id)
@@ -53,5 +101,6 @@ async def get_world(world_id: str, c: Container = Depends(container)) -> dict:
             "importance": e.importance,
             "tags": e.tags,
             "summary": e.summary,
+            "body": e.body,
         } for e in entries],
     }

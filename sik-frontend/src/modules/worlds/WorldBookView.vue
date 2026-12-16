@@ -1,0 +1,479 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { worldApi, type WorldEntry, type WorldRow } from '../../api/endpoints/world'
+import type { ApiError } from '../../api/http'
+
+const worlds = ref<WorldRow[]>([])
+const activeId = ref('')
+const entries = ref<WorldEntry[]>([])
+const loading = ref(false)
+const loadingEntries = ref(false)
+const error = ref('')
+const notice = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
+const importing = ref(false)
+const overwrite = ref(false)
+const showCreate = ref(false)
+const newId = ref('')
+const newName = ref('')
+const creating = ref(false)
+
+const active = computed(() => worlds.value.find((w) => w.world_id === activeId.value) ?? null)
+
+const sections = computed(() => {
+  const byFile = new Map<string, WorldEntry[]>()
+  for (const e of entries.value) {
+    const bucket = byFile.get(e.file)
+    if (bucket) bucket.push(e)
+    else byFile.set(e.file, [e])
+  }
+  return [...byFile.entries()].map(([file, rows]) => ({ file, rows }))
+})
+
+async function loadWorlds(prefer?: string) {
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await worldApi.list()
+    worlds.value = res.items
+    const want =
+      prefer ??
+      (worlds.value.some((w) => w.world_id === activeId.value) ? activeId.value : '')
+    activeId.value =
+      want || worlds.value.find((w) => !w.builtin)?.world_id || worlds.value[0]?.world_id || ''
+    if (activeId.value) await loadEntries()
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '读取世界书失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadEntries() {
+  if (!activeId.value) {
+    entries.value = []
+    return
+  }
+  loadingEntries.value = true
+  error.value = ''
+  try {
+    const res = await worldApi.get(activeId.value)
+    entries.value = res.entries
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '读取条目失败'
+  } finally {
+    loadingEntries.value = false
+  }
+}
+
+function selectWorld(id: string) {
+  if (loadingEntries.value) return
+  activeId.value = id
+  notice.value = ''
+  void loadEntries()
+}
+
+function pickFile() {
+  fileInput.value?.click()
+}
+
+async function onPickFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  if (!files.length || !activeId.value) return
+  importing.value = true
+  error.value = ''
+  notice.value = ''
+  const ok: string[] = []
+  try {
+    for (const f of files) {
+      if (!f.name.toLowerCase().endsWith('.md')) {
+        error.value = `只能导入 .md 文件：${f.name}`
+        continue
+      }
+      try {
+        const res = await worldApi.importMd(activeId.value, f, overwrite.value)
+        ok.push(`${res.file}（${res.entry_count} 条）`)
+      } catch (e) {
+        error.value = `${f.name}：${(e as ApiError).message ?? '导入失败'}`
+      }
+    }
+    if (ok.length) {
+      notice.value = `已导入：${ok.join('、')}`
+      await loadWorlds(activeId.value)
+    }
+  } finally {
+    importing.value = false
+  }
+}
+
+async function createWorld() {
+  if (creating.value) return
+  const id = newId.value.trim()
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) {
+    error.value = '世界 id 只能包含字母、数字、下划线或短横线（1–40 位）'
+    return
+  }
+  creating.value = true
+  error.value = ''
+  try {
+    const res = await worldApi.create(id, newName.value.trim())
+    showCreate.value = false
+    newId.value = ''
+    newName.value = ''
+    notice.value = `已新建世界：${res.world.name}`
+    await loadWorlds(res.world.world_id)
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '新建世界失败'
+  } finally {
+    creating.value = false
+  }
+}
+
+onMounted(() => {
+  void loadWorlds()
+})
+</script>
+
+<template>
+  <div class="page">
+    <header class="page-head">
+      <div class="head-left">
+        <p class="eyebrow">WORLDBOOK</p>
+        <h1 class="page-title">世界书</h1>
+        <p class="page-sub">每个世界一个文件夹：世界观 md 与 cards/*.sik 同目录，可新建世界、导入 md、翻阅条目</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-ghost" @click="showCreate = !showCreate">
+          {{ showCreate ? '收起新建' : '＋ 新建世界' }}
+        </button>
+      </div>
+    </header>
+
+    <div v-if="showCreate" class="create-box">
+      <label class="field">
+        <span>世界 id（英文，用作文件夹名）</span>
+        <input v-model="newId" class="input" placeholder="例如 silver-coast" maxlength="40" @keydown.enter="createWorld" />
+      </label>
+      <label class="field">
+        <span>显示名（可留空）</span>
+        <input v-model="newName" class="input" placeholder="例如 银海岸与潮汐王国" maxlength="60" @keydown.enter="createWorld" />
+      </label>
+      <button class="btn btn-primary" :disabled="creating" @click="createWorld">
+        {{ creating ? '创建中…' : '创建' }}
+      </button>
+    </div>
+
+    <div class="layout">
+      <aside class="world-list">
+        <button
+          v-for="w in worlds"
+          :key="w.world_id"
+          class="world-item"
+          :class="{ active: w.world_id === activeId }"
+          @click="selectWorld(w.world_id)"
+        >
+          <strong>{{ w.name }}</strong>
+          <span class="wid">{{ w.world_id }}<template v-if="w.builtin"> · 内置</template></span>
+          <span class="wmeta">{{ w.file_count }} 篇 · {{ w.entry_count }} 条 · {{ w.card_count }} 张卡</span>
+        </button>
+        <p v-if="loading" class="hint">读取中…</p>
+        <p v-else-if="!worlds.length" class="hint">还没有世界书。</p>
+      </aside>
+
+      <section class="book">
+        <div class="book-bar">
+          <div class="book-title">
+            <h2>{{ active?.name || activeId || '选择世界' }}</h2>
+            <span v-if="active" class="wid">{{ active.world_id }}</span>
+          </div>
+          <div class="book-actions">
+            <label class="overwrite" title="同名 md 文件存在时是否覆盖">
+              <input v-model="overwrite" type="checkbox" />
+              覆盖同名文件
+            </label>
+            <input
+              ref="fileInput"
+              type="file"
+              accept=".md"
+              multiple
+              class="hidden-file"
+              @change="onPickFile"
+            />
+            <button class="btn btn-primary" :disabled="importing || !activeId" @click="pickFile">
+              {{ importing ? '导入中…' : '导入 .md' }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="error" class="err">{{ error }}</p>
+        <p v-if="notice" class="ok">{{ notice }}</p>
+        <p v-if="loadingEntries" class="hint">正在读取条目…</p>
+
+        <div v-if="!loadingEntries && !entries.length" class="empty">
+          <div class="empty-sigil">◇</div>
+          <p v-if="active?.builtin">
+            内置演示世界没有世界书文件。点右上角「＋ 新建世界」开一个自己的世界，
+            或者给这个世界导入 md。
+          </p>
+          <p v-else>这个世界还是空的。导入一份 .md（`## 标题` 会被切成条目），或者直接写进世界目录。</p>
+        </div>
+
+        <template v-else>
+          <section v-for="s in sections" :key="s.file" class="file-block">
+            <header class="file-head">
+              <h3>{{ s.file }}</h3>
+              <span class="count">{{ s.rows.length }} 条</span>
+            </header>
+            <ul class="entries">
+              <li v-for="e in s.rows" :key="e.entry_id" class="entry">
+                <div class="entry-head">
+                  <strong>{{ e.title }}</strong>
+                  <span class="badge" :title="'常驻核心阈值 importance >= 4'">重要度 {{ e.importance }}</span>
+                  <span v-for="t in e.tags" :key="t" class="tag">{{ t }}</span>
+                </div>
+                <p class="body">{{ e.body }}</p>
+              </li>
+            </ul>
+          </section>
+        </template>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.head-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.create-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.create-box .field {
+  flex: 1 1 200px;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.world-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.world-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.world-item:hover {
+  border-color: var(--line-strong);
+}
+
+.world-item.active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.world-item strong {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wid {
+  font-size: 11px;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+}
+
+.wmeta {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.book {
+  min-width: 0;
+}
+
+.book-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+.book-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.book-title h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.book-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.overwrite {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.hidden-file {
+  display: none;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 56px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-lg);
+  color: var(--text-dim);
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.empty-sigil {
+  color: var(--accent);
+  font-size: 16px;
+  opacity: 0.8;
+}
+
+.file-block {
+  margin-bottom: 20px;
+}
+
+.file-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.file-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.count {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.entry {
+  padding: 12px 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.entry-head strong {
+  font-size: 14px;
+}
+
+.badge {
+  padding: 1px 8px;
+  font-size: 10px;
+  color: var(--text-faint);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.tag {
+  padding: 1px 7px;
+  font-size: 10px;
+  color: var(--text-faint);
+  background: var(--surface-2);
+  border-radius: 999px;
+}
+
+.body {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

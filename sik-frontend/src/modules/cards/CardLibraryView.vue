@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
-import { sikApi, type SikCard, type SikCardMeta } from '../../api/endpoints/sik'
+import { converterApi, sikApi, type ConverterTask, type SikCard, type SikCardMeta } from '../../api/endpoints/sik'
 import { worldApi, type WorldRow } from '../../api/endpoints/world'
 import type { ApiError } from '../../api/http'
 import { useEsc } from '../../composables/useEsc'
@@ -12,11 +12,40 @@ const importWorld = ref('')
 const details = ref<Record<string, SikCard>>({})
 const loading = ref(false)
 const error = ref('')
+const notice = ref('')
 const importing = ref(false)
 const detail = ref<SikCard | null>(null)
 const pendingDelete = ref<SikCardMeta | null>(null)
 const deleting = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+
+const conv = ref<ConverterTask | null>(null)
+const convMode = ref<'ready' | 'illustration' | null>(null)
+const convError = ref('')
+const committing = ref(false)
+const convertForm = reactive({
+  name: '',
+  identity: '',
+  appearance: '',
+  personality: '',
+  speech_style: '',
+  relation_to_user: '',
+  first_scene: '',
+  key_details: '',
+  talkativeness: 0,
+  first_mes: '',
+  mes_example: '',
+})
+
+const CONVERT_ERRORS: Record<string, string> = {
+  E_NO_CHARA: '这张 PNG 里没有角色卡数据，可能只是普通插画',
+  E_BAD_BASE64: '角色卡数据损坏（Base64 解码失败）',
+  E_BAD_JSON: '角色卡不是合法的 JSON，或文件内容不是角色卡',
+  E_UNSUPPORTED_SPEC: '不支持的角色卡格式（只认酒馆卡 JSON / chara / ccv3 / charx）',
+  E_TOO_LARGE: '文件太大（上限 8MB）',
+  E_CHARX_UNSAFE: 'charx 压缩包结构异常或内嵌文件超限',
+  E_DUPLICATE: '卡库里已经有同一张卡了',
+}
 
 const activeCount = computed(() => items.value.length)
 
@@ -44,6 +73,11 @@ useEsc(
   () => {
     detail.value = null
   },
+)
+
+useEsc(
+  () => !!conv.value,
+  () => closeConv(),
 )
 
 async function load() {
@@ -90,19 +124,109 @@ async function onPickFile(ev: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  if (!file.name.toLowerCase().endsWith('.sik')) {
-    error.value = '只能导入 .sik 文件'
+  const lower = file.name.toLowerCase()
+  const isSik = lower.endsWith('.sik')
+  if (!isSik && !/\.(png|json|charx)$/.test(lower)) {
+    error.value = '支持 .sik / .png / .json / .charx'
     return
   }
   importing.value = true
   error.value = ''
+  notice.value = ''
   try {
-    await sikApi.importFile(file, importWorld.value)
-    await load()
+    if (isSik) {
+      await sikApi.importFile(file, importWorld.value)
+      await load()
+      return
+    }
+    const task = await converterApi.upload(file)
+    if (task.status === 'failed') {
+      if (task.error_code === 'E_NO_CHARA') openConverter(task, 'illustration')
+      else error.value = CONVERT_ERRORS[task.error_code ?? ''] ?? `转换失败（${task.error_code ?? '未知错误'}）`
+      return
+    }
+    if (task.status === 'ready') openConverter(task, 'ready')
+    else error.value = `转换任务状态异常：${task.status}`
   } catch (e) {
     error.value = (e as ApiError).message ?? '导入失败'
   } finally {
     importing.value = false
+  }
+}
+
+function stemOf(filename: string) {
+  const base = filename.replace(/^.*[\\/]/, '')
+  const dot = base.lastIndexOf('.')
+  return (dot > 0 ? base.slice(0, dot) : base).trim() || '未命名角色'
+}
+
+function closeConv() {
+  conv.value = null
+  convMode.value = null
+  convError.value = ''
+}
+
+function openConverter(task: ConverterTask, mode: 'ready' | 'illustration') {
+  const card = task.preview?.card
+  conv.value = task
+  convMode.value = mode
+  convError.value = ''
+  convertForm.name = card?.meta.name && card.meta.name !== '未知' ? card.meta.name : stemOf(task.filename)
+  convertForm.identity = card?.profile.identity ?? ''
+  convertForm.appearance = card?.profile.appearance ?? ''
+  convertForm.personality = card?.profile.personality ?? ''
+  convertForm.speech_style = card?.profile.speech_style ?? ''
+  convertForm.relation_to_user = card?.profile.relation_to_user ?? ''
+  convertForm.first_scene = card?.profile.first_scene ?? ''
+  convertForm.key_details = text(card?.profile.key_details)
+  convertForm.talkativeness = card?.profile.talkativeness ?? 0
+  convertForm.first_mes = card?.opening.first_mes ?? ''
+  convertForm.mes_example = card?.opening.mes_example ?? ''
+}
+
+async function commitConversion(asAvatar: boolean) {
+  const task = conv.value
+  if (!task || committing.value) return
+  committing.value = true
+  convError.value = ''
+  try {
+    const name = convertForm.name.trim() || stemOf(task.filename)
+    const identity = convertForm.identity.trim() || '未知'
+    const edits = asAvatar
+      ? { name, identity }
+      : {
+          name,
+          identity,
+          appearance: convertForm.appearance,
+          personality: convertForm.personality,
+          speech_style: convertForm.speech_style,
+          relation_to_user: convertForm.relation_to_user,
+          first_scene: convertForm.first_scene,
+          key_details: convertForm.key_details
+            .split(/[；;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          talkativeness: Number.isFinite(Number(convertForm.talkativeness))
+            ? Math.max(-3, Math.min(2, Math.trunc(Number(convertForm.talkativeness))))
+            : 0,
+          first_mes: convertForm.first_mes,
+          mes_example: convertForm.mes_example,
+        }
+    const res = await converterApi.commit({
+      task_id: task.task_id,
+      world_id: importWorld.value,
+      edits,
+      avatar_new: asAvatar,
+    })
+    notice.value = res.duplicate
+      ? `「${res.card.name}」已经在卡库里，没有重复添加`
+      : `已导入「${res.card.name}」到 ${importWorld.value}`
+    closeConv()
+    await load()
+  } catch (e) {
+    convError.value = (e as ApiError).message ?? '提交失败'
+  } finally {
+    committing.value = false
   }
 }
 
@@ -194,7 +318,7 @@ function rows(card: SikCard) {
         <p class="eyebrow">CHARACTERS</p>
         <h1 class="page-title">角色卡</h1>
         <p class="page-sub">
-          {{ activeCount }} 张角色卡 · 按世界分文件夹：data/worlds/&lt;世界&gt;/cards/*.sik
+          {{ activeCount }} 张角色卡 · 按世界分文件夹：data/worlds/&lt;世界&gt;/cards/*.sik · 导入支持 .sik / PNG / JSON / .charx
         </p>
       </div>
       <div class="head-actions">
@@ -206,22 +330,23 @@ function rows(card: SikCard) {
         <input
           ref="fileInput"
           type="file"
-          accept=".sik"
+          accept=".sik,.png,.json,.charx"
           class="hidden-file"
           @change="onPickFile"
         />
         <button class="btn btn-primary" :disabled="importing" @click="pickFile">
-          {{ importing ? '导入中…' : '导入 .sik' }}
+          {{ importing ? '处理中…' : '导入角色卡' }}
         </button>
       </div>
     </header>
 
     <p v-if="error" class="err">{{ error }}</p>
+    <p v-if="notice" class="ok notice-line">{{ notice }}</p>
     <p v-if="loading && !items.length" class="hint loading">正在读取角色卡…</p>
 
     <div v-else-if="!items.length" class="empty">
       <div class="empty-sigil">◇</div>
-      <p>卡库是空的。把一份 .sik 卡片文件拖进来，或者在右上角点「导入 .sik」。</p>
+      <p>卡库是空的。导入一份 .sik 卡片，或者带角色卡的 PNG / 酒馆卡 JSON / .charx。</p>
     </div>
 
     <template v-else>
@@ -301,6 +426,89 @@ function rows(card: SikCard) {
               <button class="btn btn-ghost" @click="exportCard(detail.meta.card_id)">导出 .sik</button>
               <button class="btn btn-danger" @click="askDeleteFromDetail">删除这张卡</button>
               <button class="btn btn-ghost" @click="detail = null">关闭</button>
+            </footer>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <Transition name="dlg">
+        <div v-if="conv && convMode" class="mask" @click.self="closeConv">
+          <div class="dialog conv-dialog" role="dialog" aria-modal="true">
+            <header class="d-head">
+              <h2>{{ convMode === 'illustration' ? '作为头像新建角色卡' : '转换角色卡' }}</h2>
+              <button class="x" aria-label="关闭" @click="closeConv">✕</button>
+            </header>
+            <div class="d-body">
+              <p v-if="convMode === 'illustration'" class="conv-note">
+                这张 PNG 里没有角色卡数据，可能只是普通插画。可以把这张图存进角色卡当头像，先填名字和身份。
+              </p>
+              <p v-else class="conv-note">
+                已识别：{{ conv.preview?.format || '酒馆卡' }}
+                <template v-if="conv.preview?.keyword">（{{ conv.preview.keyword }}）</template>
+                · 文件 {{ conv.filename }}。确认前可以改字段，未识别内容保存在 source_ref 原始快照里。
+              </p>
+              <p v-if="convError" class="err">{{ convError }}</p>
+              <div class="conv-grid">
+                <label class="field">
+                  <span>名字</span>
+                  <input v-model="convertForm.name" class="input" maxlength="60" />
+                </label>
+                <label class="field">
+                  <span>身份</span>
+                  <input v-model="convertForm.identity" class="input" maxlength="60" />
+                </label>
+                <template v-if="convMode === 'ready'">
+                  <label class="field conv-wide">
+                    <span>外貌 / 简介</span>
+                    <textarea v-model="convertForm.appearance" class="textarea" rows="3"></textarea>
+                  </label>
+                  <label class="field">
+                    <span>性格</span>
+                    <textarea v-model="convertForm.personality" class="textarea" rows="2"></textarea>
+                  </label>
+                  <label class="field">
+                    <span>说话方式</span>
+                    <textarea v-model="convertForm.speech_style" class="textarea" rows="2"></textarea>
+                  </label>
+                  <label class="field">
+                    <span>与玩家关系</span>
+                    <input v-model="convertForm.relation_to_user" class="input" />
+                  </label>
+                  <label class="field">
+                    <span>初登场</span>
+                    <input v-model="convertForm.first_scene" class="input" />
+                  </label>
+                  <label class="field conv-wide">
+                    <span>关键细节 <em>（多条用分号分隔）</em></span>
+                    <textarea v-model="convertForm.key_details" class="textarea" rows="2"></textarea>
+                  </label>
+                  <label class="field">
+                    <span>健谈度 <em>（-3 ～ 2）</em></span>
+                    <input v-model.number="convertForm.talkativeness" type="number" min="-3" max="2" class="input" />
+                  </label>
+                  <div class="field conv-spacer"></div>
+                  <label class="field conv-wide">
+                    <span>开场白</span>
+                    <textarea v-model="convertForm.first_mes" class="textarea" rows="3"></textarea>
+                  </label>
+                  <label class="field conv-wide">
+                    <span>对话示例</span>
+                    <textarea v-model="convertForm.mes_example" class="textarea" rows="2"></textarea>
+                  </label>
+                </template>
+              </div>
+            </div>
+            <footer class="d-foot">
+              <button class="btn btn-ghost" :disabled="committing" @click="closeConv">取消</button>
+              <button
+                class="btn btn-primary"
+                :disabled="committing || !convertForm.name.trim()"
+                @click="commitConversion(convMode === 'illustration')"
+              >
+                {{ committing ? '导入中…' : convMode === 'illustration' ? '作为头像新建' : '确认导入' }}
+              </button>
             </footer>
           </div>
         </div>
@@ -573,5 +781,34 @@ function rows(card: SikCard) {
   color: var(--text-dim);
   line-height: 1.7;
   white-space: pre-wrap;
+}
+
+.notice-line {
+  margin: 0 0 12px;
+}
+
+.conv-dialog {
+  max-width: 660px;
+}
+
+.conv-note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.conv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+}
+
+.conv-grid .conv-wide {
+  grid-column: 1 / -1;
+}
+
+.conv-spacer {
+  visibility: hidden;
 }
 </style>

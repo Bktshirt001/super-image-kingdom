@@ -327,7 +327,7 @@ class SikService:
         return {
             "card_id": card.meta.card_id, "name": card.meta.name, "world_id": wid,
             "fingerprint": fp, "file_path": str(path), "duplicate": False,
-            "size_bytes": len(data),
+            "size_bytes": len(data), "source": source,
         }
 
     async def list_cards(self, query: str = "", limit: int = 200,

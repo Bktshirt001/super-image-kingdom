@@ -1,1 +1,0 @@
-import{h as i}from"./http-C2KXVVz5.js";const p={list:(e="",t)=>i.get("/sik",{params:t?{q:e,world_id:t}:{q:e}}),get:e=>i.get(`/sik/${e}`),importFile:(e,t="demo")=>{const o=new FormData;return o.append("file",e),o.append("world_id",t),i.post("/sik/import",o)},remove:e=>i.delete(`/sik/${e}`)};export{p as s};

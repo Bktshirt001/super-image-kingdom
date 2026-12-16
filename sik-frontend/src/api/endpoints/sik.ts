@@ -72,3 +72,40 @@ export const sikApi = {
   },
   remove: (id: string) => http.delete<never, { ok: boolean }>(`/sik/${id}`),
 }
+
+/** 酒馆卡转换（PNG chara/ccv3、JSON、charx）：上传 → 轮询任务 → 确认入库 */
+export interface ConverterTaskPreview {
+  format?: string
+  keyword?: string | null
+  filename?: string
+  card?: SikCard
+}
+
+export interface ConverterTask {
+  ok: boolean
+  task_id: string
+  filename: string
+  status: string
+  error_code: string | null
+  preview: ConverterTaskPreview | null
+  created_at?: string
+}
+
+export interface ConverterCommitBody {
+  task_id: string
+  world_id?: string
+  edits?: Record<string, unknown>
+  avatar_new?: boolean
+}
+
+export const converterApi = {
+  upload: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return http.post<never, ConverterTask>('/converter/upload', form)
+  },
+  task: (taskId: string) =>
+    http.get<never, ConverterTask>(`/converter/tasks/${encodeURIComponent(taskId)}`),
+  commit: (body: ConverterCommitBody) =>
+    http.post<never, { ok: boolean; card: SikCardMeta; duplicate: boolean }>('/converter/commit', body),
+}

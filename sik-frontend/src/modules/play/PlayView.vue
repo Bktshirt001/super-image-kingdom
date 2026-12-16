@@ -245,6 +245,13 @@ function onKeydown(e: KeyboardEvent) {
       >
         时间轴
       </button>
+      <button
+        class="timeline-link"
+        :disabled="!store.sessionId"
+        @click="router.push(`/session/${store.sessionId}/events`)"
+      >
+        记忆
+      </button>
       <span class="mode-switch" title="玩家主导：只推进一轮；自动推进：NPC 会自己接话直到停下">
         <button :class="{ on: mode === 'player' }" @click="mode = 'player'">我主导</button>
         <button :class="{ on: mode === 'auto' }" @click="mode = 'auto'">自动</button>

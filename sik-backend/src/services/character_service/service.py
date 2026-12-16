@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 
 from src.core.exceptions import E_CHAR_SCHEMA
-from src.core.schemas.character import CharacterBrief, CharacterState, Mention
+from src.core.schemas.character import CharacterBrief, CharacterState, CharacterUpdate, Mention
 from src.persistence.sqlite_character_repo import SqliteCharacterRepo
+from src.services.character_service.growth import apply_character_update, is_changed, update_summary
 from src.utils.text_helper import new_id, short
 
 DEFAULT_TALKATIVENESS = {"main": 1, "supporting": 0, "extra": -1}
@@ -92,6 +93,23 @@ class CharacterService:
                              char_ids: list[str], now_min: int) -> None:
         for cid in char_ids:
             await self._repo.touch_speech(session_id, branch_id, cid, now_min)
+
+    async def apply_updates(self, states: list[CharacterState],
+                            updates: list[CharacterUpdate]) -> list[dict]:
+        """把轮末抽取到的成长写回角色状态，返回真正发生变化的摘要。"""
+        by_id = {s.char_id: s for s in states}
+        results: list[dict] = []
+        for update in updates:
+            before = by_id.get(update.char_id)
+            if before is None:
+                continue
+            after = apply_character_update(before, update)
+            if not is_changed(before, after):
+                continue
+            await self._repo.upsert(after)
+            by_id[update.char_id] = after
+            results.append(update_summary(before, after))
+        return results
 
     async def name_of(self, session_id: str, char_id: str,
                       branch_id: str = "main") -> str | None:

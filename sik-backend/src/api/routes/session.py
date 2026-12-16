@@ -13,6 +13,7 @@ from src.core.di import Container
 from src.core.exceptions import (E_BAD_REQUEST, E_SESSION_NOT_FOUND, E_SIK_NO_CARD,
                                  AppError, NotFoundError)
 from src.core.schemas.character import CharacterState
+from src.core.schemas.common import StoryTime
 from src.services.character_service.service import CharacterService
 from src.utils.world_paths import check_world_id
 
@@ -134,11 +135,6 @@ async def list_sessions(world_id: str | None = None,
     return await c.session_repo.list(world_id=wid)
 
 
-@router.get("")
-async def list_sessions(c: Container = Depends(container)) -> list[dict]:
-    return await c.session_repo.list()
-
-
 @router.get("/{session_id}")
 async def get_session(session_id: str, c: Container = Depends(container)) -> dict:
     session = await c.session_repo.get(session_id)
@@ -192,3 +188,33 @@ async def list_timeline(session_id: str, c: Container = Depends(container)) -> d
         "story_min": n.story_time.total_minutes, "story_label": n.story_time.label(),
         "action_type": n.action_type, "duration_min": n.duration_min, "status": n.status,
     } for n in nodes]}
+
+
+@router.get("/{session_id}/events")
+async def list_events(session_id: str, keyword: str = Query(default="", max_length=60),
+                      limit: int = Query(default=100, ge=1, le=300),
+                      c: Container = Depends(container)) -> dict:
+    """记忆 / 传闻：事件记忆列表，关键词命中优先；offscreen 标记不在场事件。"""
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    kw = keyword.strip()
+    if kw:
+        events = await c.event_repo.search(session_id, kw, session["branch_id"], limit=limit)
+    else:
+        events = await c.event_repo.recent(session_id, session["branch_id"], limit=limit)
+    items = []
+    for e in events:
+        items.append({
+            "event_id": e.event_id,
+            "time_mark": e.time_mark,
+            "story_label": StoryTime.from_minutes(e.time_mark).label(),
+            "summary": e.summary,
+            "importance": e.importance,
+            "tags": e.tags,
+            "participants": e.participants,
+            "memory_level": e.memory_level,
+            "status": e.status,
+            "offscreen": "tick" in (e.tags or []),
+        })
+    return {"ok": True, "items": items, "count": len(items)}

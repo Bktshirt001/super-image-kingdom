@@ -63,3 +63,13 @@ class Mention(BaseModel):
     details: list[str] = []
     tier_hint: Tier = "supporting"
     sample: str = ""
+
+
+class CharacterUpdate(BaseModel):
+    """轮末从剧情里抽取的角色成长：关系分变化 / 情绪 / 持有物。"""
+
+    char_id: str
+    relation_delta: int = Field(default=0, ge=-1, le=1)
+    mood: str = ""
+    holdings_add: list[str] = []
+    holdings_remove: list[str] = []

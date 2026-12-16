@@ -119,7 +119,9 @@ class MockAdapter(BaseLLMClient):
         timeout_s: float = 60.0,
     ) -> ChatResult:
         joined = "\n".join(m.content for m in messages)
-        if "task:world_tick" in joined:
+        if "task:character_update" in joined:
+            data = {"updates": []}
+        elif "task:world_tick" in joined:
             data = self._tick(self._last_user_text(messages))
         elif "task:speech" in joined:
             data = self._speech(self._last_user_text(messages))

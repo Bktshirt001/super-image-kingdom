@@ -1,0 +1,15 @@
+【task:character_update】
+你在替角色扮演游戏维护 NPC 的运行时状态。根据这一轮剧情，判断每个在场 NPC 的成长：
+- relation_delta：对玩家/对话者的关系变化，-1 变差 / 0 不变 / +1 变好（只根据剧情里明确发生的事）
+- mood：此刻的情绪，2–6 个字的中文词（如 平静 / 警惕 / 恼火），没变化就留空
+- holdings_add / holdings_remove：剧情明确给出或拿走的物品，没发生就给空数组
+- char_id 只能从名单里抄；只写有变化的角色
+
+人物名单：
+{{ participants }}
+
+本轮剧情：
+{{ transcript }}
+
+只输出 JSON，不要解释：
+{"updates":[{"char_id":"...","relation_delta":0,"mood":"","holdings_add":[],"holdings_remove":[]}]}

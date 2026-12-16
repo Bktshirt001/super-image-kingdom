@@ -22,6 +22,12 @@ const router = createRouter({
       meta: { title: '时间轴' },
     },
     {
+      path: '/session/:id/events',
+      name: 'memory',
+      component: () => import('../modules/memory/MemoryView.vue'),
+      meta: { title: '记忆' },
+    },
+    {
       path: '/cards',
       name: 'cards',
       component: () => import('../modules/cards/CardLibraryView.vue'),

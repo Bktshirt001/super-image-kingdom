@@ -77,6 +77,16 @@ export interface TurnResult {
   chain_count?: number
   hit_hard_limit?: boolean
   tick?: TickInfo
+  growth?: GrowthItem[]
+}
+
+export interface GrowthItem {
+  char_id: string
+  name: string
+  relation_score: number
+  relation_delta: number
+  mood: string
+  holdings: string[]
 }
 
 export interface TimelineNode {
@@ -91,6 +101,19 @@ export interface TimelineNode {
 }
 
 export type TurnMode = 'player' | 'auto'
+
+export interface SessionEvent {
+  event_id: string
+  time_mark: number
+  story_label: string
+  summary: string
+  importance: number
+  tags: string[]
+  participants: string[]
+  memory_level: string
+  status: string
+  offscreen: boolean
+}
 
 export const sessionApi = {
   create: (payload: {
@@ -116,4 +139,9 @@ export const sessionApi = {
     ),
   timeline: (id: string) =>
     http.get<never, { items: TimelineNode[] }>(`/sessions/${id}/timeline`),
+  events: (id: string, keyword = '') =>
+    http.get<never, { ok: boolean; items: SessionEvent[]; count: number }>(
+      `/sessions/${id}/events`,
+      { params: keyword ? { keyword } : undefined },
+    ),
 }

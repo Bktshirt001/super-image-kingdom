@@ -37,7 +37,7 @@ from src.core.schemas.control import RoundState
 from src.core.schemas.memory import EventMemory
 from src.core.schemas.segment import NarrativeSegment, SpeechSegment, StoredSegment
 from src.llm.factory import LLMFactory
-from src.llm.tasks import narrative_task, speech_task, world_tick_task
+from src.llm.tasks import character_update_task, narrative_task, speech_task, world_tick_task
 from src.services.attention_service.service import (
     POOL_MAX,
     AttentionService,
@@ -272,6 +272,11 @@ class NarrativeService:
                 player_move=player_move, protagonist=protagonist,
             )
 
+        # 6.2) 角色成长：从本轮剧情抽取关系/情绪/持有物的变化并写回
+        growth = await self._update_growth(
+            client, npc_states, collected, user_input=user_input
+        )
+
         # 6.5) 记忆老化：事件降级零 Token；长跃迁需真实模型摘要，摘要失败则不清空
         aged = await self._memory.age_events(
             session_id, branch_id, new_time.total_minutes
@@ -333,6 +338,7 @@ class NarrativeService:
                 "aged_dropped": len(aged.dropped),
                 "reset": reset,
             },
+            "growth": growth,
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
                 "model": getattr(client, "model", "unknown"),
@@ -496,6 +502,11 @@ class NarrativeService:
                 protagonist=protagonist,
             )
 
+        # 6.5) 角色成长：听不见的区域里发生的戏也会影响 NPC 的关系与情绪
+        growth = await self._update_growth(
+            client, npc_states, [*collected, *offscreen_segments]
+        )
+
         # 7) 记忆老化与长跃迁（阈值 240 分钟，4 小时以上的跳过会触发摘要归档）
         aged = await self._memory.age_events(
             session_id, branch_id, new_time.total_minutes
@@ -559,12 +570,55 @@ class NarrativeService:
                 "aged_dropped": len(aged.dropped),
                 "reset": reset,
             },
+            "growth": growth,
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
                 "model": getattr(client, "model", "unknown"),
                 "prompt_tokens_est": estimate_tokens(ctx_text),
             },
         }
+
+    async def _update_growth(
+        self,
+        client,
+        states: list[CharacterState],
+        segments: list,
+        *,
+        user_input: str = "",
+    ) -> list[dict]:
+        """轮末角色成长：模型抽变化、规则写回；mock 或失败时静默跳过。"""
+        if not states or getattr(client, "provider", "") == "mock":
+            return []
+        lines: list[str] = []
+        if user_input:
+            lines.append(f"玩家行动：{user_input}")
+        for seg in segments:
+            if isinstance(seg, NarrativeSegment):
+                lines.append(seg.content)
+            elif isinstance(seg, SpeechSegment):
+                lines.append(f"{seg.name}：{seg.text}")
+        transcript = "\n".join(lines)[:1200]
+        if not transcript.strip():
+            return []
+        participants = [
+            {
+                "char_id": s.char_id,
+                "name": s.name or s.char_id,
+                "relation_score": s.relation_score,
+                "mood": s.mood,
+                "holdings": list(s.holdings),
+            }
+            for s in states
+        ]
+        try:
+            updates = await character_update_task.run(
+                client, transcript=transcript, participants=participants
+            )
+        except Exception:
+            return []
+        if not updates:
+            return []
+        return await self._characters.apply_updates(states, updates)
 
     async def _prepare_space(
         self,

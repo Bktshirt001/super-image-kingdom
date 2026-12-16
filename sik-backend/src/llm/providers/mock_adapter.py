@@ -110,6 +110,16 @@ class MockAdapter(BaseLLMClient):
             })
         return {"segments": segments}
 
+    def _suggest(self) -> dict:
+        """推荐回答项：离线演示也给三条能点的行动，不让界面空着。"""
+        return {
+            "suggestions": [
+                "我向老板打听最近镇上的怪事。",
+                "我扫了一眼大堂，看看有没有生面孔。",
+                "我安静地喝完这杯酒，听听周围的人在说什么。",
+            ]
+        }
+
     async def chat_completion(
         self,
         messages: list[ChatMessage],
@@ -121,6 +131,8 @@ class MockAdapter(BaseLLMClient):
         joined = "\n".join(m.content for m in messages)
         if "task:character_update" in joined:
             data = {"updates": []}
+        elif "task:suggest" in joined:
+            data = self._suggest()
         elif "task:world_tick" in joined:
             data = self._tick(self._last_user_text(messages))
         elif "task:speech" in joined:

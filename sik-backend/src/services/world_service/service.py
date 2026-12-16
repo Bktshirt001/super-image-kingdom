@@ -11,6 +11,7 @@ scope（本期）：
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -28,11 +29,15 @@ CORE_MAX_CHARS = 600
 SEARCH_MAX_CHARS = 1200
 _MD_NAME_RE = re.compile(r'^[^\\/:*?"<>|\r\n]{1,80}\.md$', re.I)
 STARTER_MD_NAME = "01-世界基调.md"
+WORLD_CONFIG_NAME = "world.json"
 
+# 世界没有任何设定时给模型的中性兜底：只说「没有设定」，不替用户决定世界长什么样。
+# 题材、地点、默认场景都由世界自己的 md / world.json 提供，框架不内置某个游戏。
 DEMO_CORE = (
-    "低魔法世界，边境小镇；魔力稀薄，剑与弩仍是主要武力；"
-    "教会垄断文字，酒馆是消息集散地；凡人不知晓亡灵术的存在。"
+    "（这个世界还没有填写设定文件。请只依据当前场景、在场角色与已经发生的剧情来描写，"
+    "不要引入场景里没有出现过的势力、物品或人物。）"
 )
+FALLBACK_CORE = DEMO_CORE
 
 
 def _parse_scalar(raw: str) -> Any:
@@ -124,6 +129,51 @@ class WorldService:
     def __init__(self, worlds_dir: Path | str | None = None) -> None:
         self._worlds_dir = Path(worlds_dir) if worlds_dir else settings.worlds_dir
         self._cache: dict[str, tuple[float, list[WorldEntry]]] = {}
+        self._config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    # ---- 世界配置（world.json）：换游戏时改这里 ----
+    def world_config(self, world_id: str | None) -> dict[str, Any]:
+        """读 `data/worlds/<world_id>/world.json`（缺省/坏 JSON 都当 {}）。
+
+        字段（都可选）：
+        - name         世界显示名（优先于 md front matter 的 world/name）
+        - default_scene 玩家不传 scene 时用的默认场景（换游戏只改这里）
+        - style        世界体裁/基调一句话（会拼进每个 prompt 的「世界基调」前面）
+        - demo_cards   `demo:true` 快速开局时自动挂上的卡 id 列表
+        """
+        path = self._world_path(world_id)
+        cfg_path = path / WORLD_CONFIG_NAME
+        if not cfg_path.is_file():
+            return {}
+        try:
+            mtime = cfg_path.stat().st_mtime
+        except OSError:
+            return {}
+        cached = self._config_cache.get(str(path))
+        if cached and cached[0] == mtime:
+            return cached[1]
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        self._config_cache[str(path)] = (mtime, data)
+        return data
+
+    def default_scene(self, world_id: str | None) -> str:
+        raw = self.world_config(world_id).get("default_scene")
+        return raw.strip()[:120] if isinstance(raw, str) else ""
+
+    def style(self, world_id: str | None) -> str:
+        raw = self.world_config(world_id).get("style")
+        return raw.strip()[:60] if isinstance(raw, str) else ""
+
+    def demo_cards(self, world_id: str | None) -> list[str]:
+        raw = self.world_config(world_id).get("demo_cards")
+        if not isinstance(raw, list):
+            return []
+        return [item.strip() for item in raw if isinstance(item, str) and item.strip()][:12]
 
     # ---- 加载 ----
     def _world_path(self, world_id: str | None) -> Path:
@@ -165,9 +215,13 @@ class WorldService:
         if files:
             meta, _ = parse_front_matter(files[0].read_text(encoding="utf-8"))
         stamps = [p.stat().st_mtime for p in [*files, *cards]] or [path.stat().st_mtime]
+        cfg = self.world_config(path.name)
+        cfg_name = cfg.get("name") if isinstance(cfg.get("name"), str) else ""
         return {
             "world_id": path.name,
-            "name": str(meta.get("world") or meta.get("name") or path.name),
+            "name": str(cfg_name.strip() or meta.get("world") or meta.get("name") or path.name),
+            "default_scene": self.default_scene(path.name),
+            "style": self.style(path.name),
             "file_count": len(files),
             "entry_count": len(entries),
             "core_count": sum(1 for e in entries if e.importance >= CORE_IMPORTANCE),
@@ -193,7 +247,8 @@ class WorldService:
         return out
 
     # ---- 写：新建世界 / 导入 md ----
-    def create_world(self, world_id: str, name: str = "") -> dict:
+    def create_world(self, world_id: str, name: str = "",
+                     default_scene: str = "", style: str = "") -> dict:
         wid = check_world_id(world_id)
         path = self._world_path(wid)
         if path.exists():
@@ -214,10 +269,52 @@ class WorldService:
             "（写下地点的名字与氛围；`##` 标题会被切成一则世界书条目。）\n"
         )
         (path / STARTER_MD_NAME).write_text(starter, encoding="utf-8")
+        # 世界配置：换游戏 / 换场景只改这个文件（或走 POST /api/worlds）
+        config = {
+            "name": title,
+            "default_scene": (default_scene or "").strip()[:120],
+            "style": (style or "").strip()[:60],
+            "demo_cards": [],
+        }
+        (path / WORLD_CONFIG_NAME).write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
         self._cache.pop(str(path), None)
+        self._config_cache.pop(str(path), None)
         row = self._describe_world(path)
         assert row is not None
         return row
+
+    def update_world_config(self, world_id: str, *,
+                            name: str | None = None,
+                            default_scene: str | None = None,
+                            style: str | None = None,
+                            demo_cards: list[str] | None = None) -> dict:
+        """改世界的 world.json（换游戏时改这里）：name / default_scene / style / demo_cards。"""
+        wid = check_world_id(world_id)
+        path = self._world_path(wid)
+        if not path.is_dir():
+            raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+        config = dict(self.world_config(wid))
+        if name is not None:
+            config["name"] = name.strip()[:60]
+        if default_scene is not None:
+            config["default_scene"] = default_scene.strip()[:120]
+        if style is not None:
+            config["style"] = style.strip()[:60]
+        if demo_cards is not None:
+            cleaned: list[str] = []
+            for cid in demo_cards:
+                text = str(cid).strip()
+                if text and text not in cleaned:
+                    cleaned.append(text)
+            config["demo_cards"] = cleaned[:12]
+        (path / WORLD_CONFIG_NAME).write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        self._config_cache.pop(str(path), None)
+        row = self._describe_world(path)
+        return row or {"world_id": wid, **config}
 
     def import_markdown(self, world_id: str, filename: str,
                         raw: str, *, overwrite: bool = False) -> dict:
@@ -250,7 +347,11 @@ class WorldService:
                 break
             lines.append(line)
             used += len(line)
-        return "\n".join(lines) if lines else DEMO_CORE
+        if not lines:
+            return DEMO_CORE
+        body = "\n".join(lines)
+        style = self.style(world_id)
+        return f"世界体裁：{style}\n{body}" if style else body
 
     async def search(self, world_id: str | None, query: str, limit: int = 5) -> list[dict]:
         entries = self._load(world_id)

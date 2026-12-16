@@ -1,0 +1,49 @@
+{
+  "schema": "sik-character",
+  "schema_version": "1.0",
+  "meta": {
+    "card_id": "hero_lorn",
+    "name": "洛恩·霜刃",
+    "aliases": ["洛恩", "外乡剑士"],
+    "tags": ["主角", "剑士", "玩家角色"],
+    "created": "2026-12-16",
+    "source": "manual",
+    "fingerprint": "",
+    "needs_review": false
+  },
+  "profile": {
+    "identity": "从南境来的年轻剑士，二十四岁，受雇护送一批药材到霜灯镇",
+    "appearance": "深灰斗篷肩头落雪，剑鞘上有旧划痕；腰间别着一封没拆蜡的信",
+    "personality": "谨慎、守诺、不爱欠人情；对别人的故事比对钱更有兴趣",
+    "speech_style": "话不多，先听后说；问话简练，偶尔带一点南境口音",
+    "relation_to_user": "这就是玩家自己",
+    "first_scene": "推开三灯酒馆的门，抖落肩上的雪",
+    "key_details": [
+      "受雇护送一车药材，货主是谁他不愿多谈",
+      "身上带着一封没拆蜡印的信",
+      "欠了格里姆一个人情"
+    ],
+    "talkativeness": 1
+  },
+  "opening": {
+    "first_mes": "风雪从门缝里灌进来，三盏铜灯晃了晃。堂里的人都抬起了头。",
+    "mes_example": "「老板，来一杯热的。今天这雪，是入冬第一场吧？」"
+  },
+  "lore": [
+    {
+      "title": "未拆的信",
+      "keys": ["信", "委托", "雇主"],
+      "content": "信封上压着霜灯镇的旧徽，寄信人却已经死了半年。洛恩不知道要不要在天亮前把它交给税务所。",
+      "enabled": true,
+      "priority": 20
+    },
+    {
+      "title": "欠下的人情",
+      "keys": ["人情", "格里姆", "佣兵团"],
+      "content": "上个月在山道遇劫，是格里姆的佣兵队替他解了围。这笔账他记在心里。",
+      "enabled": true,
+      "priority": 15
+    }
+  ],
+  "assets": { "avatar": null, "extra": [] }
+}

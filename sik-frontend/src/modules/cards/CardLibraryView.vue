@@ -162,14 +162,24 @@ function text(value: unknown) {
   return value == null ? '' : String(value)
 }
 
+function talkLevel(n: number) {
+  if (n >= 2) return `${n}（很健谈）`
+  if (n === 1) return '1（愿意搭话）'
+  if (n === 0) return '0（一般）'
+  if (n === -1) return '-1（寡言）'
+  return `${n}（几乎不主动开口）`
+}
+
 function rows(card: SikCard) {
   return [
+    ['别名', card.meta.aliases],
     ['身份', card.profile.identity],
     ['外貌', card.profile.appearance],
     ['性格', card.profile.personality],
     ['说话方式', card.profile.speech_style],
     ['与玩家关系', card.profile.relation_to_user],
     ['初登场', card.profile.first_scene],
+    ['健谈度', talkLevel(card.profile.talkativeness ?? 0)],
     ['关键细节', card.profile.key_details],
   ]
     .map(([k, v]) => [k, text(v)])
@@ -271,6 +281,11 @@ function rows(card: SikCard) {
               <section v-if="detail.opening?.first_mes" class="block">
                 <h3>开场白</h3>
                 <p class="quote">{{ detail.opening.first_mes }}</p>
+              </section>
+
+              <section v-if="detail.opening?.mes_example" class="block">
+                <h3>对话示例</h3>
+                <p class="quote">{{ detail.opening.mes_example }}</p>
               </section>
 
               <section v-if="detail.lore?.length" class="block">

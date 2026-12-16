@@ -144,4 +144,6 @@ export const sessionApi = {
       `/sessions/${id}/events`,
       { params: keyword ? { keyword } : undefined },
     ),
+  suggestions: (id: string, scene?: string) =>
+    http.post<never, { ok: boolean; items: string[] }>(`/sessions/${id}/suggestions`, { scene }),
 }

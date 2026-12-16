@@ -37,7 +37,7 @@ from src.core.schemas.control import RoundState
 from src.core.schemas.memory import EventMemory
 from src.core.schemas.segment import NarrativeSegment, SpeechSegment, StoredSegment
 from src.llm.factory import LLMFactory
-from src.llm.tasks import character_update_task, narrative_task, speech_task, world_tick_task
+from src.llm.tasks import character_update_task, narrative_task, speech_task, suggest_task, world_tick_task
 from src.services.attention_service.service import (
     POOL_MAX,
     AttentionService,
@@ -118,6 +118,9 @@ class NarrativeService:
         session = await self._sessions.get(session_id)
         if session is None:
             raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+        # 玩家没传 scene 时用「这个世界的默认场景」（world.json），不写死任何题材
+        scene = await self._resolve_scene(session, scene)
+        scene_text = scene or "（未指定场景）"
 
         story_time = await self._timeline.current(session_id)
         client = LLMFactory.get(profile)
@@ -125,7 +128,7 @@ class NarrativeService:
         # 1) 耗时标注 → 推进时间 → 落节点（整轮唯一一次推进）
         #    玩家没明说时间时，让模型从这句话里读跨度（llm_estimated），失败回落规则默认
         duration = await self._timeline.estimate_duration(
-            user_input, "交谈", story_time=story_time, client=client, scene=scene
+            user_input, "交谈", story_time=story_time, client=client, scene=scene_text
         )
         new_time = await self._timeline.advance(session_id, duration.duration_min)
         node = await self._timeline.commit_turn(
@@ -155,7 +158,7 @@ class NarrativeService:
         # 主角有卡但不是 NPC：不进调度池，也不会被台词任务选中
         npc_states = [s for s in states if s.char_id != protagonist]
         graph, positions, player_area = await self._prepare_space(
-            session_id, branch_id, location_id, scene, npc_states, protagonist, client
+            session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
         )
         names = {s.char_id: s.name for s in npc_states if s.name}
         player_name = await self._characters.name_of(session_id, protagonist) or "玩家"
@@ -193,10 +196,10 @@ class NarrativeService:
 
             narratives, speeches = await asyncio.gather(
                 narrative_task.run(client, ctx_text=ctx_text, core=core,
-                                   scene=scene, story_time=new_time, user_input=user_input,
+                                   scene=scene_text, story_time=new_time, user_input=user_input,
                                    passive=passive_briefs, on_partial=narrative_partial),
                 speech_task.run(client, candidates=speaker_briefs, ctx_text=ctx_text,
-                                core=core, scene=scene, user_input=user_input,
+                                core=core, scene=scene_text, user_input=user_input,
                                 on_partial=speech_partial),
             )
 
@@ -364,6 +367,8 @@ class NarrativeService:
         session = await self._sessions.get(session_id)
         if session is None:
             raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+        scene = await self._resolve_scene(session, scene)
+        scene_text = scene or "（未指定场景）"
 
         client = LLMFactory.get(profile)
         elapsed = clamp_tick_minutes(minutes)
@@ -391,7 +396,7 @@ class NarrativeService:
         npc_states = [s for s in states if s.char_id != protagonist]
 
         graph, positions, player_area = await self._prepare_space(
-            session_id, branch_id, location_id, scene, npc_states, protagonist, client
+            session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
         )
         names = {s.char_id: s.name for s in npc_states if s.name}
         player_name = await self._characters.name_of(session_id, protagonist) or "玩家"
@@ -424,7 +429,7 @@ class NarrativeService:
                 client,
                 area_id=area_id,
                 area_name=area_name,
-                scene=scene,
+                scene=scene_text,
                 story_time=new_time,
                 elapsed_min=elapsed,
                 core=core,
@@ -619,6 +624,42 @@ class NarrativeService:
         if not updates:
             return []
         return await self._characters.apply_updates(states, updates)
+
+    async def _resolve_scene(self, session: dict, scene: str | None) -> str:
+        """玩家没传场景时，回落到这个世界的默认场景（world.json 的 default_scene）。"""
+        text = (scene or "").strip()
+        if text:
+            return text
+        raw = self._world.default_scene(session.get("world_id")) if self._world else ""
+        return (raw or "").strip()
+
+    async def suggest_replies(
+        self,
+        session_id: str,
+        *,
+        scene: str = "",
+        profile=None,
+        branch_id: str = "main",
+    ) -> list[str]:
+        """给玩家三条下一步可选行动建议（只读上下文，不改任何状态）。"""
+        session = await self._sessions.get(session_id)
+        if session is None:
+            raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+        scene = await self._resolve_scene(session, scene)
+        client = LLMFactory.get(profile)
+        story_time = await self._timeline.current(session_id)
+        hot = await self._memory.hot_text(session_id, branch_id, limit=8)
+        core = await self._world.load_core(session.get("world_id"))
+        try:
+            return await suggest_task.run(
+                client,
+                core=core,
+                scene=scene or "（未指定场景）",
+                story_time=story_time,
+                ctx_text=hot,
+            )
+        except Exception:
+            return []
 
     async def _prepare_space(
         self,

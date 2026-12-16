@@ -38,7 +38,7 @@ async def run(
         "world_tick.j2",
         area_id=area_id,
         area_name=area_name,
-        scene=scene or "边境小镇的酒馆大堂",
+        scene=scene or "（未指定场景）",
         time=story_time.label(),
         period=story_time.period(),
         elapsed_min=elapsed_min,

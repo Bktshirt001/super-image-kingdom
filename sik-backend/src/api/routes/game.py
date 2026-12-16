@@ -17,7 +17,8 @@ router = APIRouter(prefix="/api/sessions", tags=["game"])
 
 class TurnIn(BaseModel):
     input: str = Field(min_length=1, max_length=2000)
-    scene: str = Field(default="边境小镇的酒馆大堂", max_length=120)
+    # 不传就用这个世界的默认场景（world.json 的 default_scene）
+    scene: str | None = Field(default=None, max_length=120)
     # player：玩家主导，一轮即停（默认）；auto：在硬上限内自动链式推进
     mode: Literal["player", "auto"] = "player"
 
@@ -25,7 +26,29 @@ class TurnIn(BaseModel):
 class TickIn(BaseModel):
     # 跳过多少剧情分钟；不填就是默认的 2 小时
     minutes: int | None = Field(default=None, ge=1, le=10080)
-    scene: str = Field(default="边境小镇的酒馆大堂", max_length=120)
+    scene: str | None = Field(default=None, max_length=120)
+
+
+class SuggestIn(BaseModel):
+    scene: str | None = Field(default=None, max_length=120)
+
+
+@router.post("/{session_id}/suggestions")
+async def suggest_replies(
+    session_id: str,
+    body: SuggestIn | None = None,
+    c: Container = Depends(container),
+) -> dict:
+    """给玩家三条下一步可选行动建议（只读上下文，不写状态，失败返回空列表）。"""
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    profile = await c.llm_profile()
+    scene = body.scene if body and body.scene else ""
+    items = await c.narrative.suggest_replies(
+        session_id, scene=scene, profile=profile, branch_id=session["branch_id"],
+    )
+    return {"ok": True, "items": items}
 
 
 @router.post("/{session_id}/turn")
@@ -43,7 +66,7 @@ async def submit_turn(session_id: str, body: TurnIn, c: Container = Depends(cont
 
     try:
         result = await c.narrative.produce_turn(
-            session_id, body.input, scene=body.scene, profile=profile,
+            session_id, body.input, scene=body.scene or "", profile=profile,
             branch_id=session["branch_id"], mode=body.mode, on_event=emit,
         )
     except Exception as exc:
@@ -91,7 +114,7 @@ async def advance_time(session_id: str, body: TickIn, c: Container = Depends(con
 
     try:
         result = await c.narrative.produce_tick(
-            session_id, minutes=body.minutes, scene=body.scene, profile=profile,
+            session_id, minutes=body.minutes, scene=body.scene or "", profile=profile,
             branch_id=session["branch_id"], on_event=emit,
         )
     except Exception as exc:

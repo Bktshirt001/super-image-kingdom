@@ -1,0 +1,6 @@
+{
+  "name": "灰港与低魔世界",
+  "default_scene": "灰港镇 · 断桨酒馆大堂",
+  "style": "西幻 · 低魔海港",
+  "demo_cards": ["hero_kael", "keeper_bart", "maid_lina", "merc_ironjaw", "merchant_cohen"]
+}

@@ -40,6 +40,10 @@ export const useStoryStore = defineStore('story', () => {
   const drafts = ref<DraftBlock[]>([])
   /** 玩家刚发出去、后端还没回话时的即时气泡 */
   const pending = ref<PlayerSpeech | null>(null)
+  /** 推荐回答项：玩家可以点一下填进输入框 */
+  const suggestions = ref<string[]>([])
+  const suggestionsLoading = ref(false)
+  let suggestionSeq = 0
 
   const isEmpty = computed(() => segments.value.length === 0)
 
@@ -53,6 +57,26 @@ export const useStoryStore = defineStore('story', () => {
     lastMeta.value = null
     drafts.value = []
     pending.value = null
+    suggestionSeq += 1
+    suggestions.value = []
+    suggestionsLoading.value = false
+  }
+
+  async function loadSuggestions() {
+    const sid = sessionId.value
+    if (!sid) return
+    const token = ++suggestionSeq
+    suggestionsLoading.value = true
+    try {
+      const res = await sessionApi.suggestions(sid)
+      if (token === suggestionSeq && sid === sessionId.value) {
+        suggestions.value = Array.isArray(res.items) ? res.items : []
+      }
+    } catch {
+      if (token === suggestionSeq) suggestions.value = []
+    } finally {
+      if (token === suggestionSeq) suggestionsLoading.value = false
+    }
   }
 
   /** 收到 WebSocket 的 draft 事件：替换光标所在的那一块，保留其它块 */
@@ -97,6 +121,7 @@ export const useStoryStore = defineStore('story', () => {
     storyLabel.value = detail.story_label
     const page = await sessionApi.segments(id, 0)
     merge(page.items.map((s) => ({ seq: s.seq, storyMin: s.story_min, segment: s.segment })))
+    void loadSuggestions()
   }
 
   async function send(input: string, mode: TurnMode = 'player') {
@@ -120,6 +145,7 @@ export const useStoryStore = defineStore('story', () => {
           segment,
         })),
       )
+      void loadSuggestions()
     } catch (e) {
       pending.value = null
       error.value = (e as ApiError).message ?? '生成失败'
@@ -148,6 +174,7 @@ export const useStoryStore = defineStore('story', () => {
           segment,
         })),
       )
+      void loadSuggestions()
     } catch (e) {
       error.value = (e as ApiError).message ?? '时间流逝失败'
     } finally {
@@ -159,6 +186,7 @@ export const useStoryStore = defineStore('story', () => {
 
   return {
     sessionId, title, protagonistId, storyLabel, segments, sending, busyKind, error, lastMeta,
-    drafts, pending, isEmpty, load, send, tick, reset, applyDraft, clearDrafts,
+    drafts, pending, suggestions, suggestionsLoading, isEmpty, load, send, tick, reset,
+    applyDraft, clearDrafts, loadSuggestions,
   }
 })

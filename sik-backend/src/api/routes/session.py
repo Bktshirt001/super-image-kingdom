@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 
 from fastapi import APIRouter, Depends, Query
@@ -12,32 +11,11 @@ from src.api.deps import container
 from src.core.di import Container
 from src.core.exceptions import (E_BAD_REQUEST, E_SESSION_NOT_FOUND, E_SIK_NO_CARD,
                                  AppError, NotFoundError)
-from src.core.schemas.character import CharacterState
 from src.core.schemas.common import StoryTime
 from src.services.character_service.service import CharacterService
 from src.utils.world_paths import check_world_id
 
 router = APIRouter(prefix="/api/sessions", tags=["session"])
-
-# 演示会话的固定班底：让首次打开的人立刻能看到多人对话
-# interest_tags/roles/talkativeness 供注意力调度打分（backend-doc/06）
-DEMO_NPCS = [
-    ("innkeeper", "酒馆老板",
-     {"identity": "酒馆老板", "personality": "精明、话密、怕麻烦",
-      "speech_style": "粗粝直接，爱用行话", "relation": "陌生",
-      "talkativeness": 2, "roles": ["innkeeper", "merchant_keeper"],
-      "interest_tags": ["酒馆", "酒", "打听", "镇上", "住宿", "价钱"]}, 4),
-    ("merchant", "香料商人",
-     {"identity": "跑商的外地商人", "personality": "热络、爱打听",
-      "speech_style": "语速快，喜欢反问", "relation": "陌生",
-      "talkativeness": 1, "roles": ["merchant"],
-      "interest_tags": ["香料", "生意", "买卖", "打听", "外地", "货物"]}, 3),
-    ("mercenary", "佣兵",
-     {"identity": "受雇的剑客", "personality": "寡言、警觉",
-      "speech_style": "短句，几乎不用敬语", "relation": "陌生",
-      "talkativeness": -2, "roles": ["mercenary"],
-      "interest_tags": ["佣兵", "剑", "危险", "巡逻", "报酬"]}, 2),
-]
 
 
 class CreateSessionIn(BaseModel):
@@ -83,8 +61,15 @@ async def _attach_card(c: Container, session_id: str, card_id: str,
 async def create_session(body: CreateSessionIn, c: Container = Depends(container)) -> dict:
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     world_id = _ensure_world(c, body.world_id)
+    # 快速开局（demo:true）自动带上的卡来自世界自己的 world.json（demo_cards），
+    # 不在代码里写死任何题材的 NPC；玩家额外传的 cards 一起合并、去重
+    card_ids = list(body.cards)
+    if body.demo:
+        for cid in c.world.demo_cards(world_id):
+            if cid not in card_ids:
+                card_ids.append(cid)
     # 先校验带上的卡，再落库：避免出现「会话建了但卡不属于这个世界」的半成品
-    for card_id in body.cards:
+    for card_id in card_ids:
         meta = await c.sik.meta_of(card_id)
         if meta is None:
             raise NotFoundError(E_SIK_NO_CARD, "卡不存在", detail={"card_id": card_id})
@@ -98,18 +83,10 @@ async def create_session(body: CreateSessionIn, c: Container = Depends(container
         session_id=session_id, title=body.title, world_id=world_id, protagonist_id="player"
     )
 
-    if body.demo:
-        for char_id, name, profile, weight in DEMO_NPCS:
-            await c.character_repo.upsert(CharacterState(
-                char_id=char_id, session_id=session_id, name=name,
-                tier="supporting", memory_level="L2", weight=weight,
-                notes=json.dumps(profile, ensure_ascii=False),
-            ))
-
     attached = []
-    for card_id in body.cards:
+    for card_id in card_ids:
         attached.append(await _attach_card(c, session_id, card_id, world_id=world_id))
-    # attach 可能把 protagonist_id 改成了卡里的主角（如 hero_kael），重新读一次再返回
+    # attach 可能把 protagonist_id 改成了卡里的主角，重新读一次再返回
     fresh = await c.session_repo.get(session_id)
     if fresh is not None:
         session = fresh

@@ -109,13 +109,9 @@ async function submit() {
                 </option>
               </select>
               <small v-if="currentWorld" class="hint">
-                <template v-if="currentWorld.builtin">
-                  内置演示世界 · 自带酒馆老板 / 香料商人 / 佣兵 · {{ currentWorld.card_count ?? 0 }} 张卡
-                </template>
-                <template v-else>
-                  {{ currentWorld.file_count }} 个文件 · {{ currentWorld.entry_count }} 条设定 ·
-                  {{ currentWorld.core_count }} 条常驻上下文 · {{ currentWorld.card_count ?? 0 }} 张卡
-                </template>
+                <template v-if="currentWorld.builtin">内置演示世界 · </template>
+                {{ currentWorld.file_count }} 个文件 · {{ currentWorld.entry_count }} 条设定 ·
+                {{ currentWorld.core_count }} 条常驻上下文 · {{ currentWorld.card_count ?? 0 }} 张卡
               </small>
             </label>
 

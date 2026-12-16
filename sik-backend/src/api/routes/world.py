@@ -22,6 +22,15 @@ MAX_MD_BYTES = 2 * 1024 * 1024
 class CreateWorldIn(BaseModel):
     world_id: str = Field(min_length=1, max_length=40)
     name: str = Field(default="", max_length=60)
+    default_scene: str = Field(default="", max_length=120)
+    style: str = Field(default="", max_length=60)
+
+
+class UpdateWorldIn(BaseModel):
+    name: str | None = Field(default=None, max_length=60)
+    default_scene: str | None = Field(default=None, max_length=120)
+    style: str | None = Field(default=None, max_length=60)
+    demo_cards: list[str] | None = Field(default=None, max_length=12)
 
 
 def _check_world_id(world_id: str) -> str:
@@ -61,7 +70,18 @@ async def create_world(body: CreateWorldIn, c: Container = Depends(container)) -
     wid = _check_world_id(body.world_id)
     if _world_exists(c, wid):
         raise AppError(E_BAD_REQUEST, f"世界已存在：{wid}")
-    row = c.world.create_world(wid, body.name)
+    row = c.world.create_world(wid, body.name, body.default_scene, body.style)
+    return {"ok": True, "world": row}
+
+
+@router.put("/{world_id}")
+async def update_world(world_id: str, body: UpdateWorldIn,
+                       c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    row = c.world.update_world_config(
+        wid, name=body.name, default_scene=body.default_scene,
+        style=body.style, demo_cards=body.demo_cards,
+    )
     return {"ok": True, "world": row}
 
 
@@ -92,8 +112,13 @@ async def import_markdown(world_id: str, file: UploadFile = File(...),
 async def get_world(world_id: str, c: Container = Depends(container)) -> dict:
     wid = _check_world_id(world_id)
     entries = c.world.list_entries(wid)
+    cfg = c.world.world_config(wid)
     return {
         "world_id": wid,
+        "name": cfg.get("name") or wid,
+        "default_scene": cfg.get("default_scene") or "",
+        "style": cfg.get("style") or "",
+        "demo_cards": cfg.get("demo_cards") or [],
         "entries": [{
             "entry_id": e.entry_id,
             "file": e.file,

@@ -12,6 +12,7 @@ const store = useStoryStore()
 
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
+const composer = ref<HTMLTextAreaElement | null>(null)
 const loadError = ref('')
 const mode = ref<'player' | 'auto'>('player')
 const tickMinutes = ref(120)
@@ -231,6 +232,14 @@ function onKeydown(e: KeyboardEvent) {
     submit()
   }
 }
+
+/** 点一下推荐回答：填进输入框，玩家还可以自己改 */
+async function useSuggestion(text: string) {
+  if (busy.value) return
+  draft.value = text
+  await nextTick()
+  composer.value?.focus()
+}
 </script>
 
 <template>
@@ -301,6 +310,17 @@ function onKeydown(e: KeyboardEvent) {
     </main>
 
     <footer class="composer">
+      <div v-if="store.suggestions.length && !busy" class="suggest-row">
+        <span class="suggest-label" title="点一下填进输入框，可以改完再发">接下来可以</span>
+        <button
+          v-for="(item, idx) in store.suggestions"
+          :key="idx"
+          class="suggest-chip"
+          @click="useSuggestion(item)"
+        >
+          {{ item }}
+        </button>
+      </div>
       <div class="timebar">
         <span
           class="time-label"
@@ -319,6 +339,7 @@ function onKeydown(e: KeyboardEvent) {
       </div>
       <div class="input-row">
         <textarea
+          ref="composer"
           v-model="draft"
           rows="2"
           placeholder="描述你的行动（Enter 发送，Shift+Enter 换行）"
@@ -462,6 +483,38 @@ function onKeydown(e: KeyboardEvent) {
   padding: 10px 18px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface-1);
+}
+.suggest-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.suggest-label {
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.suggest-chip {
+  max-width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s var(--ease-out), color 0.15s var(--ease-out),
+    background 0.15s var(--ease-out);
+}
+.suggest-chip:hover {
+  color: var(--text);
+  border-color: var(--accent-line);
+  background: var(--surface-3);
 }
 .timebar {
   display: flex;

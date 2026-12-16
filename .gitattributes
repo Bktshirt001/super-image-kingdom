@@ -1,0 +1,8 @@
+# 统一按文本处理并在仓库里存 LF；只有 Windows 启动脚本保留 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.sik binary
+*.png binary
+*.jpg binary
+*.db binary
+*.zip binary

@@ -1,0 +1,152 @@
+"""会话路由：创建 / 列表 / 详情 / 删除 / 片段补齐 / 时间轴。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from src.api.deps import container
+from src.core.di import Container
+from src.core.exceptions import E_SESSION_NOT_FOUND, NotFoundError
+from src.core.schemas.character import CharacterState
+from src.services.character_service.service import CharacterService
+
+router = APIRouter(prefix="/api/sessions", tags=["session"])
+
+# 演示会话的固定班底：让首次打开的人立刻能看到多人对话
+# interest_tags/roles/talkativeness 供注意力调度打分（backend-doc/06）
+DEMO_NPCS = [
+    ("innkeeper", "酒馆老板",
+     {"identity": "酒馆老板", "personality": "精明、话密、怕麻烦",
+      "speech_style": "粗粝直接，爱用行话", "relation": "陌生",
+      "talkativeness": 2, "roles": ["innkeeper", "merchant_keeper"],
+      "interest_tags": ["酒馆", "酒", "打听", "镇上", "住宿", "价钱"]}, 4),
+    ("merchant", "香料商人",
+     {"identity": "跑商的外地商人", "personality": "热络、爱打听",
+      "speech_style": "语速快，喜欢反问", "relation": "陌生",
+      "talkativeness": 1, "roles": ["merchant"],
+      "interest_tags": ["香料", "生意", "买卖", "打听", "外地", "货物"]}, 3),
+    ("mercenary", "佣兵",
+     {"identity": "受雇的剑客", "personality": "寡言、警觉",
+      "speech_style": "短句，几乎不用敬语", "relation": "陌生",
+      "talkativeness": -2, "roles": ["mercenary"],
+      "interest_tags": ["佣兵", "剑", "危险", "巡逻", "报酬"]}, 2),
+]
+
+
+class CreateSessionIn(BaseModel):
+    title: str = Field(default="未命名冒险", max_length=60)
+    world_id: str | None = "demo"
+    demo: bool = False
+    cards: list[str] = Field(default_factory=list, description=".sik 卡 id，创建时直接上场")
+
+
+class AttachCardIn(BaseModel):
+    card_id: str
+
+
+async def _attach_card(c: Container, session_id: str, card_id: str) -> dict:
+    card = await c.sik.get_card(card_id)
+    state = CharacterService.state_from_card(card, session_id)
+    await c.character_repo.upsert(state)
+    tags = list(card.meta.tags or [])
+    if any(t in ("主角", "protagonist", "player") for t in tags):
+        await c.session_repo.update(session_id, protagonist_id=state.char_id)
+    return {"char_id": state.char_id, "name": state.name, "tier": state.tier,
+            "talkativeness": CharacterService.profile_dict(state).get("talkativeness")}
+
+
+@router.post("")
+async def create_session(body: CreateSessionIn, c: Container = Depends(container)) -> dict:
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    session = await c.session_repo.create(
+        session_id=session_id, title=body.title, world_id=body.world_id, protagonist_id="player"
+    )
+
+    if body.demo:
+        for char_id, name, profile, weight in DEMO_NPCS:
+            await c.character_repo.upsert(CharacterState(
+                char_id=char_id, session_id=session_id, name=name,
+                tier="supporting", memory_level="L2", weight=weight,
+                notes=json.dumps(profile, ensure_ascii=False),
+            ))
+
+    attached = []
+    for card_id in body.cards:
+        attached.append(await _attach_card(c, session_id, card_id))
+    if attached:
+        session["cards"] = attached
+    return session
+
+
+@router.post("/{session_id}/cards")
+async def attach_card(session_id: str, body: AttachCardIn,
+                      c: Container = Depends(container)) -> dict:
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    info = await _attach_card(c, session_id, body.card_id)
+    return {"ok": True, "character": info}
+
+
+@router.get("")
+async def list_sessions(c: Container = Depends(container)) -> list[dict]:
+    return await c.session_repo.list()
+
+
+@router.get("/{session_id}")
+async def get_session(session_id: str, c: Container = Depends(container)) -> dict:
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    story_time = await c.timeline.current(session_id)
+    return {
+        "session": session,
+        "story_time": story_time.model_dump(),
+        "story_label": story_time.label(),
+        "segment_count": await c.memory.count(session_id),
+    }
+
+
+@router.delete("/{session_id}")
+async def delete_session(session_id: str, c: Container = Depends(container)) -> dict:
+    ok = await c.session_repo.delete(session_id)
+    if not ok:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    return {"ok": True}
+
+
+@router.get("/{session_id}/segments")
+async def list_segments(session_id: str, since_seq: int = Query(default=0, ge=0),
+                        c: Container = Depends(container)) -> dict:
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+
+    # 热窗口 + 归档合并：长跃迁硬重置把旧片段搬进归档表，前端仍要能翻到
+    items = await c.memory_repo.list_segments(
+        session_id, session["branch_id"], since_seq=since_seq, limit=500
+    )
+    payload = [{
+        "seg_id": s.seg_id, "seq": s.seq, "story_min": s.story_min,
+        "node_id": s.node_id, "segment": s.segment.model_dump(),
+    } for s in items]
+
+    story_time = await c.timeline.current(session_id)
+    return {"items": payload, "story_time": story_time.model_dump()}
+
+
+@router.get("/{session_id}/timeline")
+async def list_timeline(session_id: str, c: Container = Depends(container)) -> dict:
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    nodes = await c.timeline.list_nodes(session_id)
+    return {"items": [{
+        "node_id": n.node_id, "parent_id": n.parent_id, "branch_id": n.branch_id,
+        "story_min": n.story_time.total_minutes, "story_label": n.story_time.label(),
+        "action_type": n.action_type, "duration_min": n.duration_min, "status": n.status,
+    } for n in nodes]}

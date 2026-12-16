@@ -1,0 +1,19 @@
+# SIK 后端运行时依赖（保证能启动的最小集）
+fastapi>=0.111,<1.0
+uvicorn[standard]>=0.29,<1.0
+pydantic>=2.7,<3
+pydantic-settings>=2.2,<3
+sqlalchemy[asyncio]>=2.0,<3
+aiosqlite>=0.20,<1
+httpx>=0.27,<1
+jinja2>=3.1,<4
+orjson>=3.10,<4
+python-multipart>=0.0.9
+
+# 以下为可选能力，按需取消注释（缺失不影响启动）
+# tiktoken>=0.7            # 精确 Token 计数
+# pillow>=10.3             # 头像缩略图
+# pypng>=0.20220715.0      # 酒馆卡 PNG tEXt 解析
+# arq>=0.25                # 持久化任务队列（需 Redis）
+# redis>=5.0
+# alembic>=1.13            # 迁移改用 Alembic 时引入

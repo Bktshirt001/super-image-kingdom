@@ -1,0 +1,37 @@
+# 用法：
+#   cp .env.example .env
+#   docker compose up -d
+# 升级：docker compose build && docker compose up -d
+# 备份：直接备份 ./data 目录
+
+services:
+  sik:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sik:0.1.0
+    container_name: sik
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - SIK_DATA_DIR=/app/data
+      - SIK_HOST=0.0.0.0
+      - SIK_PORT=8765
+      - TASK_QUEUE_BACKEND=${TASK_QUEUE_BACKEND:-memory}
+      - HOT_WINDOW_MIN=${HOT_WINDOW_MIN:-180}
+      - TURN_TOKEN_BUDGET=${TURN_TOKEN_BUDGET:-1200}
+      - TZ=${TZ:-Asia/Shanghai}
+    # 启用 Redis 队列时取消下面注释，并把 TASK_QUEUE_BACKEND 设为 arq
+    # depends_on:
+    #   - redis
+    # environment 中追加：REDIS_URL=redis://redis:6379/0
+
+  # redis:
+  #   image: redis:7-alpine
+  #   restart: unless-stopped
+  #   command: ["redis-server", "--appendonly", "yes"]
+  #   volumes:
+  #     - ./redis:/data

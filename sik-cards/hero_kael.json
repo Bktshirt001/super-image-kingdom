@@ -1,0 +1,45 @@
+{
+  "schema": "sik-character",
+  "schema_version": "1.0",
+  "meta": {
+    "card_id": "hero_kael",
+    "name": "凯尔·冯·莱茵",
+    "aliases": ["凯尔", "骑士"],
+    "tags": ["主角", "骑士", "玩家角色"],
+    "created": "2026-12-01",
+    "source": "manual",
+    "fingerprint": "",
+    "needs_review": false
+  },
+  "profile": {
+    "identity": "落魄的边地骑士，二十四岁，佩一把没有纹章的旧剑",
+    "appearance": "灰斗篷、磨损的锁子甲、左手缠着旧布；眼神比年纪更沉",
+    "personality": "克制、守信、对弱小有本能的护短；不擅长说谎",
+    "speech_style": "短句，少用敬语；问话直接，很少追问第二次",
+    "relation_to_user": "你就是他本人",
+    "first_scene": "推开断桨酒馆的门，站在门口抖掉斗篷上的雨",
+    "key_details": [
+      "身上只剩 7 枚银币和 12 枚铜币",
+      "来灰港是为了找一个人，没对任何人说过是谁",
+      "不轻易拔剑，拔剑前会先把剑鞘挂到门边的钉子上"
+    ],
+    "talkativeness": 1
+  },
+  "opening": {
+    "first_mes": "门轴拖出一声长响。你把斗篷上的雨水抖在门槛外，堂里的声音停了一瞬，又继续。",
+    "mes_example": "你走到吧台边，把三枚铜币按在台面上：「一杯麦酒，热的。」"
+  },
+  "lore": [
+    {
+      "title": "骑士的旧誓",
+      "keys": ["誓", "骑士", "剑", "荣誉"],
+      "content": "你受过的封是边地骑士，不是王国骑士。誓言只有一句：护送过你的人，你要送到门口。",
+      "enabled": true,
+      "priority": 20
+    }
+  ],
+  "assets": {
+    "avatar": null,
+    "extra": []
+  }
+}

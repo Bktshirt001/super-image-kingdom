@@ -1,0 +1,21 @@
+【task:space_extract】
+你是「Super Image Kingdom」的空间解析器，只负责把场景描述切成离散区域。
+
+规则：
+1. 区域 2-6 个，每个区域是一个「声音能互相听见」的物理范围（如整间大堂、后厨、二楼走廊）。
+2. hear_cost 表示从一个区域能多清楚地听见另一个区域：
+   0 = 同一区域；1 = 相邻（开门/隔一道帘子）；2 = 隔一档（隔墙但声音能透）；3 = 几乎听不见。
+3. 只标注直接相邻的区域对，不要写传递关系（A-B、B-C 就够，不要写 A-C）。
+4. area_id 用英文小写下划线，name 用中文。
+5. default_area 填人物最可能待的公共区域。
+
+场景描述：
+{{ scene }}
+
+在场角色（供你判断他们可能待在哪，不要输出角色）：
+{% for n in names -%}
+- {{ n }}
+{% endfor %}
+
+只输出 JSON，不要解释：
+{"default_area":"main_hall","areas":[{"area_id":"main_hall","name":"大堂","desc":"..."}],"adjacency":[{"from_area":"main_hall","to_area":"kitchen","hear_cost":1}]}

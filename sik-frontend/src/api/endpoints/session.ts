@@ -1,0 +1,96 @@
+import { http } from '../http'
+
+export interface StoryTime {
+  total_minutes: number
+}
+
+export interface SessionRow {
+  session_id: string
+  title: string
+  world_id: string | null
+  protagonist_id: string | null
+  story_min: number
+  branch_id: string
+  state: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SessionDetail {
+  session: SessionRow
+  story_time: StoryTime
+  story_label: string
+  segment_count: number
+}
+
+export interface NarrativeSegment {
+  type: 'narrative'
+  content: string
+  duration: number
+  time_weight: number
+}
+
+export interface SpeechSegment {
+  type: 'speech'
+  char_id: string
+  name: string
+  avatar_ref: string | null
+  action: string | null
+  text: string
+  duration: number
+  time_weight: number
+}
+
+export type Segment = NarrativeSegment | SpeechSegment
+
+export interface StoredSegment {
+  seg_id: string
+  seq: number
+  story_min: number
+  node_id: string | null
+  segment: Segment
+}
+
+export interface TurnResult {
+  node_id: string
+  story_time: StoryTime
+  story_label: string
+  period: string
+  duration_min: number
+  duration_source: 'player_declared' | 'llm_estimated' | 'rule_default' | 'fallback' | string
+  duration_note?: string
+  segments: Segment[]
+  total_duration: number
+  dropped: string[]
+  seq_from: number
+  seq_to: number
+  llm: { provider: string; model: string; prompt_tokens_est: number }
+}
+
+export interface TimelineNode {
+  node_id: string
+  parent_id: string | null
+  branch_id: string
+  story_min: number
+  story_label: string
+  action_type: string
+  duration_min: number
+  status: string
+}
+
+export const sessionApi = {
+  create: (payload: { title?: string; demo?: boolean; world_id?: string | null }) =>
+    http.post<never, SessionRow>('/sessions', payload),
+  list: () => http.get<never, SessionRow[]>('/sessions'),
+  detail: (id: string) => http.get<never, SessionDetail>(`/sessions/${id}`),
+  remove: (id: string) => http.delete<never, { ok: boolean }>(`/sessions/${id}`),
+  turn: (id: string, input: string, scene?: string) =>
+    http.post<never, TurnResult>(`/sessions/${id}/turn`, { input, scene }),
+  segments: (id: string, sinceSeq = 0) =>
+    http.get<never, { items: StoredSegment[]; story_time: StoryTime }>(
+      `/sessions/${id}/segments`,
+      { params: { since_seq: sinceSeq } },
+    ),
+  timeline: (id: string) =>
+    http.get<never, { items: TimelineNode[] }>(`/sessions/${id}/timeline`),
+}

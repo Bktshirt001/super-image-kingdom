@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { worldApi, type WorldEntry, type WorldRow } from '../../api/endpoints/world'
+import {
+  worldApi,
+  type WorldDerived,
+  type WorldEntry,
+  type WorldRow,
+} from '../../api/endpoints/world'
 import type { ApiError } from '../../api/http'
 
 const worlds = ref<WorldRow[]>([])
 const activeId = ref('')
 const entries = ref<WorldEntry[]>([])
+const derived = ref<WorldDerived[]>([])
+const reviewing = ref('')
 const loading = ref(false)
 const loadingEntries = ref(false)
 const error = ref('')
@@ -19,6 +26,13 @@ const newName = ref('')
 const creating = ref(false)
 
 const active = computed(() => worlds.value.find((w) => w.world_id === activeId.value) ?? null)
+
+const DERIVED_STATUS: Record<string, string> = {
+  pending_review: '待确认',
+  promoted: '已采纳',
+  rejected: '已忽略',
+  active: '生效中',
+}
 
 const sections = computed(() => {
   const byFile = new Map<string, WorldEntry[]>()
@@ -52,10 +66,12 @@ async function loadWorlds(prefer?: string) {
 async function loadEntries() {
   if (!activeId.value) {
     entries.value = []
+    derived.value = []
     return
   }
   loadingEntries.value = true
   error.value = ''
+  derived.value = []
   try {
     const res = await worldApi.get(activeId.value)
     entries.value = res.entries
@@ -63,6 +79,31 @@ async function loadEntries() {
     error.value = (e as ApiError).message ?? '读取条目失败'
   } finally {
     loadingEntries.value = false
+  }
+  try {
+    const res = await worldApi.derived(activeId.value)
+    derived.value = res.items
+  } catch {
+    derived.value = []
+  }
+}
+
+async function review(d: WorldDerived, action: 'adopt' | 'reject' | 'pending') {
+  if (reviewing.value) return
+  reviewing.value = d.wid
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await worldApi.reviewDerived(activeId.value, d.wid, action)
+    const idx = derived.value.findIndex((x) => x.wid === d.wid)
+    if (idx >= 0) derived.value.splice(idx, 1, res.item)
+    const verb = { adopt: '已采纳', reject: '已忽略', pending: '已设为待确认' }[action]
+    notice.value = `${verb}衍生设定「${res.item.parent_topic || '衍生设定'}」`
+    await loadEntries()
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '更新衍生设定失败'
+  } finally {
+    reviewing.value = ''
   }
 }
 
@@ -211,7 +252,7 @@ onMounted(() => {
         <p v-if="notice" class="ok">{{ notice }}</p>
         <p v-if="loadingEntries" class="hint">正在读取条目…</p>
 
-        <div v-if="!loadingEntries && !entries.length" class="empty">
+        <div v-if="!loadingEntries && !entries.length && !derived.length" class="empty">
           <div class="empty-sigil">◇</div>
           <p v-if="active?.builtin">
             内置演示世界没有世界书文件。点右上角「＋ 新建世界」开一个自己的世界，
@@ -234,6 +275,51 @@ onMounted(() => {
                   <span v-for="t in e.tags" :key="t" class="tag">{{ t }}</span>
                 </div>
                 <p class="body">{{ e.body }}</p>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="derived.length" class="file-block derived-block">
+            <header class="file-head">
+              <h3>世界观衍生（从剧情里提炼）</h3>
+              <span class="count">{{ derived.length }} 条</span>
+            </header>
+            <p class="derived-hint">
+              每轮结束时从剧情里提炼出的新设定，只有「采纳」的才会进入核心上下文与检索；
+              点「采纳 / 待审 / 忽略」可随时改判。
+            </p>
+            <ul class="entries">
+              <li v-for="d in derived" :key="d.wid" class="entry derived-entry">
+                <div class="entry-head">
+                  <strong>{{ d.parent_topic || '衍生设定' }}</strong>
+                  <span class="badge" :class="'st-' + d.status">
+                    {{ DERIVED_STATUS[d.status] || d.status }}
+                  </span>
+                  <span class="badge">重要度 {{ d.importance }}</span>
+                  <span class="badge">置信 {{ Math.round((d.confidence || 0) * 100) }}%</span>
+                  <span v-for="t in d.tags" :key="t" class="tag">{{ t }}</span>
+                  <span class="derived-actions">
+                    <button
+                      v-if="d.status !== 'promoted'"
+                      class="mini-btn"
+                      :disabled="reviewing === d.wid"
+                      @click="review(d, 'adopt')"
+                    >采纳</button>
+                    <button
+                      v-if="d.status !== 'pending_review'"
+                      class="mini-btn"
+                      :disabled="reviewing === d.wid"
+                      @click="review(d, 'pending')"
+                    >待审</button>
+                    <button
+                      v-if="d.status !== 'rejected'"
+                      class="mini-btn"
+                      :disabled="reviewing === d.wid"
+                      @click="review(d, 'reject')"
+                    >忽略</button>
+                  </span>
+                </div>
+                <p class="body">{{ d.summary }}</p>
               </li>
             </ul>
           </section>
@@ -469,6 +555,58 @@ onMounted(() => {
   line-height: 1.85;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.derived-block {
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+
+.derived-hint {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  line-height: 1.7;
+}
+
+.derived-entry {
+  border-color: var(--accent-line);
+}
+
+.derived-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.mini-btn {
+  padding: 2px 9px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mini-btn:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.mini-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.badge.st-promoted {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+
+.badge.st-rejected {
+  opacity: 0.65;
 }
 
 @media (max-width: 900px) {

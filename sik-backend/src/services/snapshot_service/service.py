@@ -46,6 +46,7 @@ class SnapshotService:
         character_repo: SqliteCharacterRepo,
         space_repo: SqliteSpaceRepo,
         event_repo: SqliteEventRepo | None = None,
+        derived_repo=None,
     ) -> None:
         self._repo = repo
         self._sessions = session_repo
@@ -54,6 +55,7 @@ class SnapshotService:
         self._characters = character_repo
         self._space = space_repo
         self._events = event_repo
+        self._derived = derived_repo
 
     # ------------------------------------------------------------ 写快照
     async def capture(
@@ -196,9 +198,33 @@ class SnapshotService:
                 }))
                 events_copied += 1
 
+        # 4.5) 世界观衍生：只搬目标时刻之前的条目，并换成新会话的新 id
+        derived_copied = 0
+        derived_map: dict[str, str] = {}
+        if self._derived is not None:
+            rows = await self._derived.list_until(node.session_id, branch, cutoff)
+            for row in rows:
+                new_wid = f"wdr_{uuid.uuid4().hex[:12]}"
+                await self._derived.save(row.model_copy(update={
+                    "wid": new_wid,
+                    "session_id": new_sid,
+                    "branch_id": "main",
+                    "source_node_id": id_map.get(row.source_node_id or "", ""),
+                }))
+                derived_map[row.wid] = new_wid
+                derived_copied += 1
+
         # 5) 快照：前缀里每个有快照的节点都克隆一份（节点行已插入，外键满足）
         for snap in src_snaps:
             await self._repo.clone(snap.node_id, id_map[snap.node_id])
+            if derived_map and snap.derived_world_ids:
+                new_snap = await self._repo.get(id_map[snap.node_id])
+                if new_snap is not None:
+                    await self._repo.save(new_snap.model_copy(update={
+                        "derived_world_ids": [
+                            derived_map.get(x, x) for x in snap.derived_world_ids
+                        ],
+                    }))
         # branch_id/state 不在 create() 的入参里，必须显式补上，否则分叉会话没有分支号
         await self._sessions.update(
             new_sid, branch_id="main", state="idle", story_min=cutoff
@@ -215,6 +241,7 @@ class SnapshotService:
             "segments_copied": len(copied),
             "characters_copied": len(states),
             "events_copied": events_copied,
+            "derived_copied": derived_copied,
         }
 
     # ------------------------------------------------------------ 回溯
@@ -243,6 +270,8 @@ class SnapshotService:
                  if n.story_time.total_minutes > cutoff and n.status == "active"]
         deprecated = await self._timeline.set_status(later, "deprecated")
         await self._sessions.update(node.session_id, story_min=cutoff)
+        if self._derived is not None:
+            await self._derived.reject_after(node.session_id, node.branch_id, cutoff)
         return JumpResult(mode="replay", node_id=node_id, branch_id=node.branch_id,
                           story_time=node.story_time, deprecated_count=deprecated)
 

@@ -5,8 +5,9 @@ scope（本期）：
 - `## 标题` 切块 → `WorldEntry`
 - 常驻核心 = importance >= CORE_IMPORTANCE 的条目摘要
 - 检索层 = 关键词命中 tags/title/summary/body，按 (命中数, importance) 排序
+- 衍生层 = 剧情里推断出的新设定存 `world_derived`（待人工确认；确认后进核心与检索）
 
-不做（二期）：向量检索、缺口衍生、人工固化回写。
+不做（二期）：向量检索、衍生条目自动回写 md（现在是人工确认后在检索层生效）。
 """
 
 from __future__ import annotations
@@ -17,8 +18,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from src.core.exceptions import E_BAD_REQUEST, AppError
-from src.core.schemas.world import WorldEntry
+from src.core.exceptions import (
+    E_BAD_REQUEST,
+    E_DERIVED_NOT_FOUND,
+    AppError,
+    NotFoundError,
+)
+from src.core.schemas.world import WorldDerived, WorldEntry
 from src.core.settings import settings
 from src.utils.world_paths import check_world_id
 
@@ -126,8 +132,9 @@ def _keywords(query: str) -> list[str]:
 
 
 class WorldService:
-    def __init__(self, worlds_dir: Path | str | None = None) -> None:
+    def __init__(self, worlds_dir: Path | str | None = None, derived_repo=None) -> None:
         self._worlds_dir = Path(worlds_dir) if worlds_dir else settings.worlds_dir
+        self._derived = derived_repo
         self._cache: dict[str, tuple[float, list[WorldEntry]]] = {}
         self._config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -331,18 +338,67 @@ class WorldService:
         entries = parse_markdown(raw, name)
         return {"world_id": wid, "file": name, "entry_count": len(entries)}
 
+    # ---- 衍生层（剧情推断出的新设定，人工确认后生效） ----
+    async def _promoted_derived(
+        self, world_id: str | None, session_id: str | None,
+        branch_id: str = "main", limit: int = 20,
+    ) -> list[WorldDerived]:
+        if self._derived is None or not session_id:
+            return []
+        try:
+            return await self._derived.list_derived(
+                world_id, session_id=session_id, branch_id=branch_id,
+                status="promoted", limit=limit,
+            )
+        except Exception:  # noqa: BLE001 - 衍生层坏了不能拖垮主流程
+            return []
+
+    async def list_derived(
+        self, world_id: str, *, status: str | None = None, limit: int = 100,
+    ) -> list[WorldDerived]:
+        if self._derived is None:
+            return []
+        return await self._derived.list_derived(world_id, status=status, limit=limit)
+
+    async def review_derived(self, world_id: str, wid: str, *, action: str) -> WorldDerived:
+        """人工确认：adopt → promoted（进核心与检索），reject → rejected，pending → 待审。"""
+        if self._derived is None:
+            raise AppError(E_BAD_REQUEST, "当前没有接世界观衍生存储")
+        row = await self._derived.get(wid)
+        if row is None or row.world_id != world_id:
+            raise NotFoundError(E_DERIVED_NOT_FOUND, "衍生设定不存在")
+        target = {
+            "adopt": "promoted", "reject": "rejected", "pending": "pending_review",
+        }.get(action)
+        if target is None:
+            raise AppError(E_BAD_REQUEST, f"未知操作：{action}")
+        await self._derived.set_status(wid, target)
+        row = await self._derived.get(wid)
+        assert row is not None
+        return row
+
     # ---- 三层加载 ----
-    async def load_core(self, world_id: str | None) -> str:
+    async def load_core(
+        self, world_id: str | None, *, session_id: str | None = None,
+        branch_id: str = "main",
+    ) -> str:
         entries = self._load(world_id)
-        if not entries:
+        derived = await self._promoted_derived(world_id, session_id, branch_id)
+        if not entries and not derived:
             return DEMO_CORE
         core = [e for e in entries if e.importance >= CORE_IMPORTANCE]
-        if not core:
+        if entries and not core:
             core = sorted(entries, key=lambda e: -e.importance)[:3]
         lines: list[str] = []
         used = 0
         for e in core:
             line = f"- {e.title}：{e.summary}"
+            if used + len(line) > CORE_MAX_CHARS:
+                break
+            lines.append(line)
+            used += len(line)
+        for d in derived:
+            line = f"- {d.parent_topic or '衍生设定'}（衍生）：{d.summary}"
             if used + len(line) > CORE_MAX_CHARS:
                 break
             lines.append(line)
@@ -353,28 +409,51 @@ class WorldService:
         style = self.style(world_id)
         return f"世界体裁：{style}\n{body}" if style else body
 
-    async def search(self, world_id: str | None, query: str, limit: int = 5) -> list[dict]:
+    async def search(
+        self, world_id: str | None, query: str, limit: int = 5, *,
+        session_id: str | None = None, branch_id: str = "main",
+    ) -> list[dict]:
         entries = self._load(world_id)
+        derived = await self._promoted_derived(world_id, session_id, branch_id)
         grams = _keywords(query)
-        if not entries or not grams:
+        if (not entries and not derived) or not grams:
             return []
-        scored: list[tuple[int, int, WorldEntry]] = []
+        scored: list[tuple[int, int, int, str, WorldEntry | WorldDerived]] = []
         for e in entries:
             hay = " ".join([e.title, " ".join(e.tags), e.summary, e.body]).lower()
             hits = sum(1 for g in grams if g in hay)
             if hits:
-                scored.append((hits, e.importance, e))
-        scored.sort(key=lambda t: (-t[0], -t[1], t[2].entry_id))
+                scored.append((hits, e.importance, 0, e.entry_id, e))
+        for d in derived:
+            hay = " ".join([d.parent_topic, " ".join(d.tags), d.summary]).lower()
+            hits = sum(1 for g in grams if g in hay)
+            if hits:
+                scored.append((hits, d.importance, 1, d.wid, d))
+        scored.sort(key=lambda t: (-t[0], -t[1], t[2], t[3]))
         out: list[dict] = []
         used = 0
-        for hits, _imp, e in scored[:limit]:
-            excerpt = e.body[:400]
-            if used + len(excerpt) > SEARCH_MAX_CHARS:
-                break
-            used += len(excerpt)
-            out.append({
-                "entry_id": e.entry_id, "file": e.file, "title": e.title,
-                "tags": e.tags, "importance": e.importance, "summary": e.summary,
-                "body": excerpt, "relevance": round(hits / max(1, len(grams)), 2),
-            })
+        for hits, _imp, kind, _key, item in scored[:limit]:
+            if kind == 0:
+                assert isinstance(item, WorldEntry)
+                excerpt = item.body[:400]
+                if used + len(excerpt) > SEARCH_MAX_CHARS:
+                    break
+                used += len(excerpt)
+                out.append({
+                    "entry_id": item.entry_id, "file": item.file, "title": item.title,
+                    "tags": item.tags, "importance": item.importance, "summary": item.summary,
+                    "body": excerpt, "relevance": round(hits / max(1, len(grams)), 2),
+                })
+            else:
+                assert isinstance(item, WorldDerived)
+                excerpt = item.summary[:400]
+                if used + len(excerpt) > SEARCH_MAX_CHARS:
+                    break
+                used += len(excerpt)
+                out.append({
+                    "entry_id": item.wid, "file": "", "title": item.parent_topic or "衍生设定",
+                    "tags": item.tags, "importance": item.importance, "summary": item.summary,
+                    "body": excerpt, "relevance": round(hits / max(1, len(grams)), 2),
+                    "derived": True,
+                })
         return out

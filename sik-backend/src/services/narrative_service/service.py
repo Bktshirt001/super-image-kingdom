@@ -21,8 +21,10 @@
 
  11. 节点快照。
  12. 轮末实体扫描：本轮新出现的有名人物按 0.85 相似度去重后自动建档（mock/失败静默跳过）。
+ 13. 轮末世界观衍生：从剧情里提炼可复用的新设定写入 world_derived（待人工确认后生效）；
+     快照记录本节点新增的衍生 id，分叉时这些条目会一起复制。
 
-仍未接入：世界观衍生。
+仍未接入：向量检索、世界观衍生条目自动回写 md（现在是人工确认后在检索层生效）。
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from src.llm.tasks import (
     narrative_task,
     speech_task,
     suggest_task,
+    world_derive_task,
     world_tick_task,
 )
 from src.services.attention_service.service import (
@@ -85,6 +88,7 @@ from src.services.timeline_service.service import TimelineService
 from src.services.world_service.service import WorldService
 from src.persistence.sqlite_memory_repo import SqliteMemoryRepo
 from src.persistence.sqlite_session_repo import SqliteSessionRepo
+from src.utils.text_helper import new_id, similarity
 from src.utils.token_counter import estimate_tokens
 
 # 演示阶段的硬保护：自动链最多再生成几轮（与控制服务 MAX_AUTO_CHAIN 对齐，防死循环）
@@ -121,6 +125,7 @@ class NarrativeService:
         attention: AttentionService | None = None,
         space: SpaceService | None = None,
         snapshots: SnapshotService | None = None,
+        derived_repo=None,
     ) -> None:
         self._sessions = sessions
         self._timeline = timeline
@@ -131,6 +136,7 @@ class NarrativeService:
         self._attention = attention or AttentionService(characters)
         self._space = space
         self._snapshots = snapshots
+        self._derived = derived_repo
 
     async def produce_turn(
         self,
@@ -182,8 +188,13 @@ class NarrativeService:
         if events_text:
             ctx_text = f"{ctx_text}\n\n【相关往事】\n{events_text}" if ctx_text else \
                 f"【相关往事】\n{events_text}"
-        core = await self._world.load_core(session.get("world_id"))
-        world_hits = await self._world.search(session.get("world_id"), user_input, limit=3)
+        core = await self._world.load_core(
+            session.get("world_id"), session_id=session_id, branch_id=branch_id
+        )
+        world_hits = await self._world.search(
+            session.get("world_id"), user_input, limit=3,
+            session_id=session_id, branch_id=branch_id,
+        )
         if world_hits:
             lines = "\n".join(f"- {h['title']}：{h['summary']}" for h in world_hits)
             ctx_text = (f"{ctx_text}\n\n【世界观相关】\n{lines}" if ctx_text
@@ -329,6 +340,13 @@ class NarrativeService:
             client, session_id, branch_id, collected,
             states=states, story_min=new_time.total_minutes, user_input=user_input,
         )
+        # 6.4) 世界观衍生：剧情里提炼出的新设定写入 world_derived（待人工确认）
+        derived = await self._derive_world(
+            client, session_id, branch_id,
+            world_id=session.get("world_id") or "",
+            node_id=node.node_id, story_min=new_time.total_minutes,
+            segments=collected, scene=scene_text, user_input=user_input,
+        )
 
         # 6.5) 记忆老化：事件降级零 Token；长跃迁需真实模型摘要，摘要失败则不清空
         aged = await self._memory.age_events(
@@ -352,6 +370,7 @@ class NarrativeService:
                 memory_digest=events_text or f"{new_time.label()} · 本轮 {len(collected)} 段剧情",
                 positions=positions,
                 graph_version=graph.graph_version,
+                derived_world_ids=[d["wid"] for d in derived],
                 hot_tail=[s.model_dump(mode="json") for s in stored[-3:]],
             )
 
@@ -394,6 +413,7 @@ class NarrativeService:
             },
             "growth": growth,
             "new_characters": new_characters,
+            "world_derived": derived,
             "rumors": [e.summary for e in rumors],
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
@@ -441,7 +461,9 @@ class NarrativeService:
                 if ctx_text
                 else f"【相关往事】\n{events_text}"
             )
-        core = await self._world.load_core(session.get("world_id"))
+        core = await self._world.load_core(
+            session.get("world_id"), session_id=session_id, branch_id=branch_id
+        )
 
         states = await self._characters.list_states(session_id, branch_id, limit=POOL_MAX)
         location_id = (scene or "default_scene").strip()
@@ -569,6 +591,13 @@ class NarrativeService:
             client, session_id, branch_id, [*collected, *offscreen_segments],
             states=states, story_min=new_time.total_minutes,
         )
+        # 6.7) 世界观衍生：听不见区域里发生的事也可能带出新设定
+        derived = await self._derive_world(
+            client, session_id, branch_id,
+            world_id=session.get("world_id") or "",
+            node_id=node.node_id, story_min=new_time.total_minutes,
+            segments=[*collected, *offscreen_segments], scene=scene_text,
+        )
 
         # 7) 记忆老化与长跃迁（阈值 240 分钟，4 小时以上的跳过会触发摘要归档）
         aged = await self._memory.age_events(
@@ -593,6 +622,7 @@ class NarrativeService:
                 or f"{new_time.label()} · 时间流逝 {elapsed} 分钟",
                 positions=positions,
                 graph_version=graph.graph_version,
+                derived_world_ids=[d["wid"] for d in derived],
                 hot_tail=[s.model_dump(mode="json") for s in stored[-3:]],
             )
 
@@ -635,6 +665,7 @@ class NarrativeService:
             },
             "growth": growth,
             "new_characters": new_characters,
+            "world_derived": derived,
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
                 "model": getattr(client, "model", "unknown"),
@@ -735,6 +766,96 @@ class NarrativeService:
             for s in created
         ]
 
+    async def _derive_world(
+        self,
+        client,
+        session_id: str,
+        branch_id: str,
+        segments: list,
+        *,
+        world_id: str,
+        node_id: str,
+        story_min: int,
+        scene: str = "",
+        user_input: str = "",
+    ) -> list[dict]:
+        """轮末世界观衍生：剧情里出现的新设定写入 world_derived（待人工确认）。"""
+        repo = getattr(self, "_derived", None)
+        if repo is None or getattr(client, "provider", "") == "mock":
+            return []
+        lines: list[str] = []
+        if user_input:
+            lines.append(f"玩家行动：{user_input}")
+        for seg in segments:
+            if isinstance(seg, NarrativeSegment):
+                lines.append(seg.content)
+            elif isinstance(seg, SpeechSegment):
+                lines.append(f"{seg.name}：{seg.text}")
+        transcript = "\n".join(lines)[:1200]
+        if not transcript.strip():
+            return []
+        try:
+            existing = await repo.list_derived(
+                world_id, session_id=session_id, branch_id=branch_id, limit=80
+            )
+        except Exception:
+            existing = []
+        known = [
+            f"{d.parent_topic}：{d.summary}" if d.parent_topic else d.summary
+            for d in existing
+        ]
+        try:
+            core = await self._world.load_core(
+                world_id, session_id=session_id, branch_id=branch_id
+            )
+        except Exception:
+            core = ""
+        try:
+            items = await world_derive_task.run(
+                client, transcript=transcript, core=core, known=known, scene=scene
+            )
+        except Exception:
+            return []
+        created: list[dict] = []
+        seen = list(known)
+        for item in items:
+            summary = (item.summary or "").strip()
+            if not summary:
+                continue
+            if any(summary in s or similarity(summary, s) >= 0.85 for s in seen):
+                continue
+            d = item.model_copy(update={
+                "wid": new_id("wdr"),
+                "world_id": world_id,
+                "session_id": session_id,
+                "branch_id": branch_id,
+                "source_node_id": node_id,
+                "source": "auto-derived",
+                "status": "pending_review",
+                "created_at_min": story_min,
+            })
+            try:
+                wid = await repo.save(d)
+            except Exception:
+                continue
+            if not wid:
+                continue
+            d = d.model_copy(update={"wid": wid})
+            created.append(d)
+            seen.append(f"{d.parent_topic}：{summary}" if d.parent_topic else summary)
+        return [
+            {
+                "wid": d.wid,
+                "parent_topic": d.parent_topic,
+                "summary": d.summary,
+                "importance": d.importance,
+                "confidence": d.confidence,
+                "tags": d.tags,
+                "status": d.status,
+            }
+            for d in created
+        ]
+
     async def _resolve_scene(self, session: dict, scene: str | None) -> str:
         """玩家没传场景时，回落到这个世界的默认场景（world.json 的 default_scene）。"""
         text = (scene or "").strip()
@@ -759,7 +880,9 @@ class NarrativeService:
         client = LLMFactory.get(profile)
         story_time = await self._timeline.current(session_id)
         hot = await self._memory.hot_text(session_id, branch_id, limit=8)
-        core = await self._world.load_core(session.get("world_id"))
+        core = await self._world.load_core(
+            session.get("world_id"), session_id=session_id, branch_id=branch_id
+        )
         try:
             return await suggest_task.run(
                 client,

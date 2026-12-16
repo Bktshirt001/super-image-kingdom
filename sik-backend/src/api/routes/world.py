@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel, Field
 
@@ -31,6 +33,13 @@ class UpdateWorldIn(BaseModel):
     default_scene: str | None = Field(default=None, max_length=120)
     style: str | None = Field(default=None, max_length=60)
     demo_cards: list[str] | None = Field(default=None, max_length=12)
+
+
+class ReviewDerivedIn(BaseModel):
+    action: Literal["adopt", "reject", "pending"]
+
+
+_DERIVED_STATUSES = {"pending_review", "promoted", "rejected", "active"}
 
 
 def _check_world_id(world_id: str) -> str:
@@ -106,6 +115,24 @@ async def import_markdown(world_id: str, file: UploadFile = File(...),
     row = c.world.import_markdown(wid, file.filename or "entry.md", text,
                                   overwrite=overwrite)
     return {"ok": True, **row}
+
+
+@router.get("/{world_id}/derived")
+async def list_derived(world_id: str, status: str | None = None, limit: int = 100,
+                       c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    if status is not None and status not in _DERIVED_STATUSES:
+        raise AppError(E_BAD_REQUEST, f"未知状态：{status}")
+    items = await c.world.list_derived(wid, status=status, limit=min(max(limit, 1), 200))
+    return {"ok": True, "items": [d.model_dump() for d in items], "count": len(items)}
+
+
+@router.post("/{world_id}/derived/{derived_id}/review")
+async def review_derived(world_id: str, derived_id: str, body: ReviewDerivedIn,
+                         c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    item = await c.world.review_derived(wid, derived_id, action=body.action)
+    return {"ok": True, "item": item.model_dump()}
 
 
 @router.get("/{world_id}")

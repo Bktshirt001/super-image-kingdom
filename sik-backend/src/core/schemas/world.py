@@ -23,6 +23,10 @@ class WorldEntry(BaseModel):
 class WorldDerived(BaseModel):
     wid: str
     world_id: str = ""
+    # 归属于哪个存档/分支；分叉时只搬目标时刻之前的条目
+    session_id: str = ""
+    branch_id: str = "main"
+    source_node_id: str = ""
     parent_topic: str = ""
     summary: str = ""
     confidence: float = Field(default=0.0, ge=0, le=1)

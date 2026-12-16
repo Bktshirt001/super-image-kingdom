@@ -1,1 +1,0 @@
-import{h as r}from"./http-C2KXVVz5.js";const a={list:()=>r.get("/worlds"),get:t=>r.get(`/worlds/${t}`),create:(t,o="")=>r.post("/worlds",{world_id:t,name:o}),importMd:(t,o,s=!1)=>{const e=new FormData;return e.append("file",o),e.append("overwrite",s?"true":"false"),r.post(`/worlds/${t}/import`,e)}};export{a as w};

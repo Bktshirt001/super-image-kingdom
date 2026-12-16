@@ -133,6 +133,8 @@ class MockAdapter(BaseLLMClient):
             data = {"updates": []}
         elif "task:entity_scan" in joined:
             data = {"mentions": []}
+        elif "task:world_derive" in joined:
+            data = {"derived": []}
         elif "task:suggest" in joined:
             data = self._suggest()
         elif "task:world_tick" in joined:

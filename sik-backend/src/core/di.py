@@ -11,6 +11,7 @@ from functools import lru_cache
 from src.core.schemas.llm_common import LLMProfile
 from src.core.settings import settings
 from src.persistence.sqlite_character_repo import SqliteCharacterRepo
+from src.persistence.sqlite_world_derived_repo import SqliteWorldDerivedRepo
 from src.persistence.sqlite_event_repo import SqliteEventRepo
 from src.persistence.sqlite_memory_repo import SqliteMemoryRepo
 from src.persistence.sqlite_session_repo import SqliteSessionRepo
@@ -47,11 +48,12 @@ class Container:
         self.event_repo = SqliteEventRepo()
         self.snapshot_repo = SqliteSnapshotRepo()
         self.sik_repo = SqliteSikRepo()
+        self.world_derived_repo = SqliteWorldDerivedRepo()
 
         # ---- 服务 ----
         self.timeline = TimelineService(self.session_repo, self.timeline_repo)
         self.memory = MemoryService(self.memory_repo, self.event_repo)
-        self.world = WorldService()
+        self.world = WorldService(derived_repo=self.world_derived_repo)
         self.characters = CharacterService(self.character_repo)
         self.attention = AttentionService(self.characters)
         self.space = SpaceService(self.space_repo)
@@ -65,6 +67,7 @@ class Container:
             character_repo=self.character_repo,
             space_repo=self.space_repo,
             event_repo=self.event_repo,
+            derived_repo=self.world_derived_repo,
         )
         self.narrative = NarrativeService(
             sessions=self.session_repo,
@@ -76,6 +79,7 @@ class Container:
             attention=self.attention,
             space=self.space,
             snapshots=self.snapshots,
+            derived_repo=self.world_derived_repo,
         )
 
     # ---- 模型配置：存在 app_setting，每次读取都很便宜 ----

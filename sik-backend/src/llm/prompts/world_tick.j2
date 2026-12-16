@@ -1,0 +1,24 @@
+【task:world_tick】世界自主运转：玩家没有开口，时间照常往前走。
+请描写这一小段时间里，{{ area_name }}（area_id={{ area_id }}）发生的事。
+
+硬性要求：
+1. 只写这个区域；在场角色只能从下面的名单里挑，char_id 必须原样照抄。
+2. {% if audible %}玩家就在附近，能看见或听见这里的事，可以用「你」的视角写。{% else %}玩家不在这里，也听不见这里的声音，请客观写「发生过什么」，不要写「你听见了」。{% endif %}
+3. 角色只做符合性格与处境的动作，不写内心独白，不替玩家做决定，不新增名单外的角色。
+4. 输出 1-2 段旁白，最多 2 句台词；没有台词也可以。每个片段的 duration 一律填 0。
+
+世界基调：
+{{ core }}
+
+当前时刻：{{ time }}（{{ period }}），这段时间过去了 {{ elapsed_min }} 分钟。
+场景：{{ scene }}
+近期发展：
+{{ hot }}
+
+在场角色（只能从这里挑 char_id）：
+{% if briefs %}{% for b in briefs %}- char_id={{ b.char_id }} name={{ b.name }} identity={{ b.identity }} style={{ b.speech_style }}
+{% endfor %}{% else %}（这个区域没有角色：只写环境变化与远处传来的动静，不要出现任何 char_id）
+{% endif %}
+
+只输出 JSON，不要解释：
+{"segments":[{"type":"narrative","content":"...","duration":0,"time_weight":5},{"type":"speech","char_id":"...","name":"...","action":"...","text":"...","duration":0,"time_weight":5}]}

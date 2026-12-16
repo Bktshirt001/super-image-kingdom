@@ -28,5 +28,6 @@ class BaseLLMClient(ABC):
         messages: list[ChatMessage],
         temperature: float = 0.7,
         max_tokens: int = 1024,
+        response_format: str = "text",
     ) -> AsyncIterator[str]:
-        """统一流式迭代器：逐块吐文本增量。"""
+        """统一流式迭代器：逐块吐文本增量。response_format: text | json_object。"""

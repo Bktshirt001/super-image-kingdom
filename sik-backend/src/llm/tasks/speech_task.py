@@ -7,6 +7,7 @@ from src.core.schemas.character import CharacterBrief
 from src.core.schemas.llm_common import ChatMessage
 from src.core.schemas.segment import SpeechSegment
 from src.llm.prompt_loader import render
+from src.llm.streaming import PartialCallback, complete_json
 from src.utils.text_helper import parse_json_lenient
 
 
@@ -18,6 +19,7 @@ async def run(
     core: str,
     scene: str,
     user_input: str,
+    on_partial: PartialCallback | None = None,
 ) -> list[SpeechSegment]:
     if not candidates:
         return []
@@ -31,11 +33,12 @@ async def run(
         } for c in candidates],
         core=core, scene=scene, hot=ctx_text or "（无）", input=user_input,
     )
-    result = await client.chat_completion(
+    content = await complete_json(
+        client,
         [ChatMessage(role="user", content=user_prompt)],
-        temperature=0.8, max_tokens=600, response_format="json_object",
+        temperature=0.8, max_tokens=600, on_partial=on_partial,
     )
-    data = parse_json_lenient(result.content)
+    data = parse_json_lenient(content)
 
     out: list[SpeechSegment] = []
     for raw in data.get("segments", [])[:3]:

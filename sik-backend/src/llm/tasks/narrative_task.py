@@ -8,6 +8,7 @@ from src.core.schemas.common import StoryTime
 from src.core.schemas.llm_common import ChatMessage
 from src.core.schemas.segment import NarrativeSegment
 from src.llm.prompt_loader import render
+from src.llm.streaming import PartialCallback, complete_json
 from src.utils.text_helper import parse_json_lenient, strip_quotes
 
 
@@ -20,6 +21,7 @@ async def run(
     story_time: StoryTime,
     user_input: str,
     passive: list[CharacterBrief] | None = None,
+    on_partial: PartialCallback | None = None,
 ) -> list[NarrativeSegment]:
     user_prompt = render(
         "narrative.j2",
@@ -27,11 +29,12 @@ async def run(
         scene=scene, hot=ctx_text or "（无）", input=user_input,
         passive=[{"name": p.name, "identity": p.identity} for p in (passive or [])],
     )
-    result = await client.chat_completion(
+    content = await complete_json(
+        client,
         [ChatMessage(role="user", content=user_prompt)],
-        temperature=0.85, max_tokens=700, response_format="json_object",
+        temperature=0.85, max_tokens=700, on_partial=on_partial,
     )
-    data = parse_json_lenient(result.content)
+    data = parse_json_lenient(content)
 
     out: list[NarrativeSegment] = []
     for raw in data.get("segments", [])[:4]:

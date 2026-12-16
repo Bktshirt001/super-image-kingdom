@@ -51,6 +51,14 @@ export interface StoredSegment {
   segment: Segment
 }
 
+export interface TickInfo {
+  minutes: number
+  heard_areas: string[]
+  offscreen: { area_id: string; area_name: string; segments: number; event_id: string }[]
+  offscreen_count: number
+  heard_segments: number
+}
+
 export interface TurnResult {
   node_id: string
   story_time: StoryTime
@@ -68,6 +76,7 @@ export interface TurnResult {
   signal?: string
   chain_count?: number
   hit_hard_limit?: boolean
+  tick?: TickInfo
 }
 
 export interface TimelineNode {
@@ -98,6 +107,8 @@ export const sessionApi = {
   remove: (id: string) => http.delete<never, { ok: boolean }>(`/sessions/${id}`),
   turn: (id: string, input: string, scene?: string, mode: TurnMode = 'player') =>
     http.post<never, TurnResult>(`/sessions/${id}/turn`, { input, scene, mode }),
+  tick: (id: string, minutes?: number, scene?: string) =>
+    http.post<never, TurnResult>(`/sessions/${id}/tick`, { minutes, scene }),
   segments: (id: string, sinceSeq = 0) =>
     http.get<never, { items: StoredSegment[]; story_time: StoryTime }>(
       `/sessions/${id}/segments`,

@@ -85,14 +85,18 @@ class OpenAICompatAdapter(BaseLLMClient):
         messages: list[ChatMessage],
         temperature: float = 0.7,
         max_tokens: int = 1024,
+        response_format: str = "text",
     ) -> AsyncIterator[str]:
-        payload = {
+        payload: dict = {
             "model": self.model,
             "messages": [m.model_dump() for m in messages],
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
         }
+        # 不支持 JSON 模式的提供商：静默丢弃该参数
+        if response_format == "json_object" and self.supports_json_mode:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             async with client.stream(
                 "POST", f"{self.base_url}/chat/completions",

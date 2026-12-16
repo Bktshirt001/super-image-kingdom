@@ -80,6 +80,36 @@ class MockAdapter(BaseLLMClient):
             })
         return {"segments": segments}
 
+    def _tick(self, text: str) -> dict:
+        """世界自主运转：没人说话时的时间流逝。有角色就给一句低声的闲话。"""
+        found = re.findall(r"char_id=([\w\-]+)\s+name=(\S+)", text)
+        ambient = [
+            "时间慢慢过去，屋里的灯芯烧短了一截。",
+            "远处传来搬动木箱的声响，又很快安静下去。",
+            "门口的帘子被风掀了一下，又落回原处。",
+            "有人在隔壁来回走了一趟，脚步声停了一停。",
+        ]
+        lines = [
+            "这事儿还没完。",
+            "别多问，等风头过去再说。",
+            "先把手上的活干完吧。",
+            "外头这么静，反而让人心里发毛。",
+        ]
+        segments: list[dict] = [{
+            "type": "narrative",
+            "content": ambient[len(text) % len(ambient)],
+            "duration": 0, "time_weight": 4,
+        }]
+        if found:
+            cid, name = found[0]
+            segments.append({
+                "type": "speech", "char_id": cid, "name": name,
+                "action": "压低声音",
+                "text": lines[len(name) % len(lines)],
+                "duration": 0, "time_weight": 5,
+            })
+        return {"segments": segments}
+
     async def chat_completion(
         self,
         messages: list[ChatMessage],
@@ -89,10 +119,12 @@ class MockAdapter(BaseLLMClient):
         timeout_s: float = 60.0,
     ) -> ChatResult:
         joined = "\n".join(m.content for m in messages)
-        is_speech = "task:speech" in joined
-        data = self._speech(self._last_user_text(messages)) if is_speech else self._narrative(
-            self._last_user_text(messages)
-        )
+        if "task:world_tick" in joined:
+            data = self._tick(self._last_user_text(messages))
+        elif "task:speech" in joined:
+            data = self._speech(self._last_user_text(messages))
+        else:
+            data = self._narrative(self._last_user_text(messages))
         content = json.dumps(data, ensure_ascii=False)
         prompt_tokens = len(joined) // 2
         return ChatResult(
@@ -107,7 +139,11 @@ class MockAdapter(BaseLLMClient):
         messages: list[ChatMessage],
         temperature: float = 0.7,
         max_tokens: int = 1024,
+        response_format: str = "text",
     ) -> AsyncIterator[str]:
-        result = await self.chat_completion(list(messages))
+        result = await self.chat_completion(
+            list(messages), temperature=temperature, max_tokens=max_tokens,
+            response_format=response_format,
+        )
         for i in range(0, len(result.content), 24):
             yield result.content[i:i + 24]

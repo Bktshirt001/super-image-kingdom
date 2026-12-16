@@ -39,6 +39,17 @@ const router = createRouter({
 
 router.afterEach((to) => {
   document.title = to.meta.title ? `${to.meta.title} · Super Image Kingdom` : 'Super Image Kingdom'
+  sessionStorage.removeItem('sik.chunkReload')
+})
+
+// 前端每次构建都会换 chunk 文件名并清掉旧产物：如果页面是在旧构建下打开的，
+// 点进某个路由时会拿不到旧 chunk。此时自动刷新一次即可拿到新入口，避免「点会话没反应」。
+router.onError((error) => {
+  const message = String((error as Error)?.message ?? error)
+  const isChunkMiss = /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/i.test(message)
+  if (!isChunkMiss || sessionStorage.getItem('sik.chunkReload') === '1') return
+  sessionStorage.setItem('sik.chunkReload', '1')
+  window.location.reload()
 })
 
 export default router

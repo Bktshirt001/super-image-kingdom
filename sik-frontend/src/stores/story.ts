@@ -2,11 +2,29 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { sessionApi, type Segment, type TurnMode, type TurnResult } from '../api/endpoints/session'
 import type { ApiError } from '../api/http'
+import { buildPlayerSpeech, type PlayerSpeech } from '../utils/playerSpeech'
 
 export interface DisplaySegment {
   seq: number
   storyMin: number
   segment: Segment
+}
+
+/** 正在流式生成中的一块草稿（还没落库，生成完成后会被正式片段替换） */
+export interface DraftBlock {
+  key: string
+  kind: 'narrative' | 'speech' | 'tick'
+  round: number
+  area?: string
+  items: Record<string, unknown>[]
+}
+
+export interface DraftPayload {
+  kind?: string
+  round?: number
+  area_id?: string
+  area_name?: string
+  items?: unknown[]
 }
 
 export const useStoryStore = defineStore('story', () => {
@@ -16,8 +34,12 @@ export const useStoryStore = defineStore('story', () => {
   const storyLabel = ref('第1天 00:00')
   const segments = ref<DisplaySegment[]>([])
   const sending = ref(false)
+  const busyKind = ref<'' | 'chat' | 'tick'>('')
   const error = ref('')
   const lastMeta = ref<TurnResult | null>(null)
+  const drafts = ref<DraftBlock[]>([])
+  /** 玩家刚发出去、后端还没回话时的即时气泡 */
+  const pending = ref<PlayerSpeech | null>(null)
 
   const isEmpty = computed(() => segments.value.length === 0)
 
@@ -29,6 +51,30 @@ export const useStoryStore = defineStore('story', () => {
     storyLabel.value = '第1天 00:00'
     error.value = ''
     lastMeta.value = null
+    drafts.value = []
+    pending.value = null
+  }
+
+  /** 收到 WebSocket 的 draft 事件：替换光标所在的那一块，保留其它块 */
+  function applyDraft(payload: DraftPayload) {
+    const kind: DraftBlock['kind'] =
+      payload.kind === 'speech' ? 'speech' : payload.kind === 'tick' ? 'tick' : 'narrative'
+    const round = Number(payload.round ?? 1)
+    const key = `${kind}:${payload.area_id ?? ''}:${round}`
+    const block: DraftBlock = {
+      key,
+      kind,
+      round,
+      area: payload.area_name,
+      items: Array.isArray(payload.items) ? (payload.items as Record<string, unknown>[]) : [],
+    }
+    const index = drafts.value.findIndex((b) => b.key === key)
+    if (index >= 0) drafts.value.splice(index, 1, block)
+    else drafts.value.push(block)
+  }
+
+  function clearDrafts() {
+    drafts.value = []
   }
 
   /** 刷新 / 断线补齐都走这里：按 seq 去重后合并，保证不重复渲染 */
@@ -57,11 +103,15 @@ export const useStoryStore = defineStore('story', () => {
     const text = input.trim()
     if (!text || !sessionId.value || sending.value) return
     sending.value = true
+    busyKind.value = 'chat'
     error.value = ''
+    clearDrafts()
+    pending.value = buildPlayerSpeech(text)
     try {
       const result = await sessionApi.turn(sessionId.value, text, undefined, mode)
       lastMeta.value = result
       storyLabel.value = result.story_label
+      pending.value = null
       // 时间跳变按「这一轮走完后的时刻」记，时间水印才能显示「过去了多久」
       merge(
         result.segments.map((segment, i) => ({
@@ -71,14 +121,44 @@ export const useStoryStore = defineStore('story', () => {
         })),
       )
     } catch (e) {
+      pending.value = null
       error.value = (e as ApiError).message ?? '生成失败'
     } finally {
       sending.value = false
+      busyKind.value = ''
+      clearDrafts()
+    }
+  }
+
+  /** 玩家不说话，让世界自己过一段时间：NPC 自主活动，只把「听得见」的片段交给你 */
+  async function tick(minutes?: number) {
+    if (!sessionId.value || sending.value) return
+    sending.value = true
+    busyKind.value = 'tick'
+    error.value = ''
+    clearDrafts()
+    try {
+      const result = await sessionApi.tick(sessionId.value, minutes)
+      lastMeta.value = result
+      storyLabel.value = result.story_label
+      merge(
+        result.segments.map((segment, i) => ({
+          seq: result.seq_from + i,
+          storyMin: result.story_time.total_minutes,
+          segment,
+        })),
+      )
+    } catch (e) {
+      error.value = (e as ApiError).message ?? '时间流逝失败'
+    } finally {
+      sending.value = false
+      busyKind.value = ''
+      clearDrafts()
     }
   }
 
   return {
-    sessionId, title, protagonistId, storyLabel, segments, sending, error, lastMeta,
-    isEmpty, load, send, reset,
+    sessionId, title, protagonistId, storyLabel, segments, sending, busyKind, error, lastMeta,
+    drafts, pending, isEmpty, load, send, tick, reset, applyDraft, clearDrafts,
   }
 })

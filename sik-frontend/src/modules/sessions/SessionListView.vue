@@ -17,6 +17,16 @@ const worlds = ref<WorldRow[]>([])
 const pendingDelete = ref<SessionRow | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
+/** 每个世界分组可以折叠 / 展开；默认展开 */
+const collapsed = ref<Record<string, boolean>>({})
+
+function toggleGroup(worldId: string) {
+  collapsed.value[worldId] = !collapsed.value[worldId]
+}
+
+function isCollapsed(worldId: string) {
+  return !!collapsed.value[worldId]
+}
 
 async function loadWorlds() {
   try {
@@ -108,14 +118,22 @@ async function confirmDelete() {
       <section v-for="g in groups" :key="g.world_id" class="group">
         <header class="group-head">
           <div class="group-title">
-            <h2>{{ g.name }}</h2>
+            <button
+              class="group-toggle"
+              :aria-expanded="!isCollapsed(g.world_id)"
+              :title="isCollapsed(g.world_id) ? '展开这个世界的会话' : '收起这个世界的会话'"
+              @click="toggleGroup(g.world_id)"
+            >
+              <span class="chev" :class="{ closed: isCollapsed(g.world_id) }">▾</span>
+              <h2>{{ g.name }}</h2>
+            </button>
             <span class="group-id">{{ g.world_id }}</span>
             <span class="group-count">{{ g.rows.length }} 条时间线</span>
           </div>
           <button class="btn btn-ghost btn-sm" @click="openDialog(g.world_id)">＋ 新建</button>
         </header>
 
-        <ul class="grid">
+        <ul v-show="!isCollapsed(g.world_id)" class="grid">
           <li
             v-for="s in g.rows"
             :key="s.session_id"
@@ -200,13 +218,39 @@ async function confirmDelete() {
   min-width: 0;
 }
 
-.group-title h2 {
+.group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+}
+
+.group-toggle h2 {
   margin: 0;
   font-family: var(--font-display);
   font-size: 22px;
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--text);
+}
+
+.group-toggle:hover h2 {
+  color: var(--accent);
+}
+
+.chev {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--text-faint);
+  transition: transform 0.2s var(--ease-out);
+}
+
+.chev.closed {
+  transform: rotate(-90deg);
 }
 
 .group-id {

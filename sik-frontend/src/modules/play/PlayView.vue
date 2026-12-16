@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import NarrativeBlock from '../../components/NarrativeBlock.vue'
 import SpeechBubble from '../../components/SpeechBubble.vue'
+import type { Segment } from '../../api/endpoints/session'
 import { useStoryStore } from '../../stores/story'
 
 const route = useRoute()
@@ -13,12 +14,14 @@ const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
 const loadError = ref('')
 const mode = ref<'player' | 'auto'>('player')
+const tickMinutes = ref(120)
 
 const SOURCE_LABEL: Record<string, string> = {
   player_declared: '按你说的时长',
   llm_estimated: '模型推断的时长',
   rule_default: '按动作默认时长',
   fallback: '兜底时长',
+  time_passed: '时间流逝',
 }
 
 /** 本轮时间流逝的来源（悬停可见），让玩家知道钟是怎么走的 */
@@ -27,6 +30,17 @@ const tickHint = computed(() => {
   if (!meta) return ''
   const label = SOURCE_LABEL[meta.duration_source] ?? meta.duration_source
   return meta.duration_note ? `${label}：${meta.duration_note}` : label
+})
+
+/** 跳过一段时间之后，告诉玩家「听见了什么、错过了什么」 */
+const tickSummary = computed(() => {
+  const tick = store.lastMeta?.tick
+  if (!tick) return ''
+  const heard = tick.heard_segments ? `你听见了 ${tick.heard_segments} 段动静` : '这段时间没有人打扰你'
+  const missed = tick.offscreen_count
+    ? `；别处发生的事你不在场，已记入记忆（${tick.offscreen_count} 处）`
+    : ''
+  return `${heard}${missed}`
 })
 
 function clockLabel(totalMin: number) {
@@ -44,8 +58,10 @@ function spanLabel(delta: number) {
 }
 
 /** 时间水印：时间跳变的那一条前面插一条「过去了多久」 */
-const rows = computed(() => {
-  const out: { seq: number; segment: (typeof store.segments)[number]['segment']; mark: string }[] = []
+type Row = { seq: number; segment: Segment; mark: string }
+
+const rows = computed<Row[]>(() => {
+  const out: Row[] = []
   let prev: number | null = null
   for (const item of store.segments) {
     let mark = ''
@@ -57,6 +73,104 @@ const rows = computed(() => {
       prev = item.storyMin
     }
     out.push({ seq: item.seq, segment: item.segment, mark })
+  }
+  return out
+})
+
+/**
+ * 缓冲后逐字回放：整轮结果先缓存在 store 里，再按顺序、匀速地把字吐出来，
+ * 这样旁白与台词的顺序稳定、出字也齐整。
+ */
+const reveal = ref<{ seqs: number[]; position: number; chars: number; step: number } | null>(null)
+const revealing = computed(() => reveal.value !== null)
+const busy = computed(() => store.sending || revealing.value)
+let revealTimer: number | null = null
+
+const REVEAL_INTERVAL_MS = 30
+
+function segmentLength(segment: Segment) {
+  return segment.type === 'narrative' ? segment.content.length : segment.text.length
+}
+
+function stopRevealTimer() {
+  if (revealTimer !== null) {
+    window.clearInterval(revealTimer)
+    revealTimer = null
+  }
+}
+
+function startReveal(prevMaxSeq: number) {
+  const newRows = store.segments.filter((s) => s.seq > prevMaxSeq)
+  if (!newRows.length) return
+  const total = newRows.reduce((sum, row) => sum + segmentLength(row.segment), 0)
+  reveal.value = {
+    seqs: newRows.map((s) => s.seq),
+    position: 0,
+    chars: 0,
+    // 整轮越长约 160 个节拍（≈5 秒），保证长回复不至于拖太久
+    step: Math.max(2, Math.ceil(total / 160)),
+  }
+  stopRevealTimer()
+  tickReveal()
+  revealTimer = window.setInterval(tickReveal, REVEAL_INTERVAL_MS)
+}
+
+function tickReveal() {
+  const r = reveal.value
+  if (!r) {
+    stopRevealTimer()
+    return
+  }
+  while (r.position < r.seqs.length) {
+    const row = store.segments.find((s) => s.seq === r.seqs[r.position])
+    if (!row) {
+      r.position += 1
+      r.chars = 0
+      continue
+    }
+    // 玩家自己的气泡在发送时就已即时显示，不再逐字回放
+    if (row.segment.type === 'speech'
+      && store.protagonistId
+      && row.segment.char_id === store.protagonistId) {
+      r.position += 1
+      r.chars = 0
+      continue
+    }
+    r.chars += r.step
+    if (r.chars >= segmentLength(row.segment)) {
+      r.position += 1
+      r.chars = 0
+      continue
+    }
+    break
+  }
+  if (r.position >= r.seqs.length) {
+    reveal.value = null
+    stopRevealTimer()
+  }
+  void scrollToBottom()
+}
+
+/** 把还没回放到的行藏起来、正在回放的切片显示 */
+const displayRows = computed<Row[]>(() => {
+  const r = reveal.value
+  if (!r) return rows.value
+  const batch = new Set(r.seqs)
+  const done = new Set(r.seqs.slice(0, r.position))
+  const current = r.seqs[r.position]
+  const out: Row[] = []
+  for (const row of rows.value) {
+    if (!batch.has(row.seq) || done.has(row.seq)) {
+      out.push(row)
+      continue
+    }
+    if (row.seq !== current || r.chars <= 0) continue
+    const segment = row.segment
+    if (segment.type === 'narrative') {
+      out.push({ ...row, segment: { ...segment, content: segment.content.slice(0, r.chars) } })
+    } else {
+      out.push({ ...row, segment: { ...segment, text: segment.text.slice(0, r.chars) } })
+    }
   }
   return out
 })
@@ -75,6 +189,11 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  stopRevealTimer()
+  store.clearDrafts()
+})
+
 watch(
   () => store.segments.length,
   () => scrollToBottom(),
@@ -86,11 +205,24 @@ async function scrollToBottom() {
   if (el) el.scrollTop = el.scrollHeight
 }
 
+function maxSeq() {
+  return store.segments.reduce((m, s) => Math.max(m, s.seq), 0)
+}
+
 async function submit() {
   const text = draft.value
-  if (!text.trim() || store.sending) return
+  if (!text.trim() || busy.value) return
   draft.value = ''
+  const prevMax = maxSeq()
   await store.send(text, mode.value)
+  startReveal(prevMax)
+}
+
+async function skipTime() {
+  if (busy.value) return
+  const prevMax = maxSeq()
+  await store.tick(tickMinutes.value)
+  startReveal(prevMax)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -131,9 +263,10 @@ function onKeydown(e: KeyboardEvent) {
       <p v-if="store.isEmpty && !store.sending" class="hint">
         输入你的第一个动作，比如「我走到吧台前，向老板打听最近的怪事」。
         带引号的句子会被当成你说的话，单独显示成一个气泡。
+        也可以什么都不说，点下面的「让时间流逝」，让世界自己走一会儿。
       </p>
 
-      <template v-for="row in rows" :key="row.seq">
+      <template v-for="row in displayRows" :key="row.seq">
         <p v-if="row.mark" class="time-mark">{{ row.mark }}</p>
         <NarrativeBlock v-if="row.segment.type === 'narrative'" :content="row.segment.content" />
         <SpeechBubble
@@ -146,21 +279,49 @@ function onKeydown(e: KeyboardEvent) {
         />
       </template>
 
-      <p v-if="store.sending" class="thinking">正在构思……</p>
+      <SpeechBubble
+        v-if="store.pending"
+        :name="'我'"
+        :text="store.pending.text"
+        :action="store.pending.action"
+        :self="true"
+      />
+
+      <p v-if="store.sending" class="thinking">
+        {{ store.busyKind === 'tick' ? '时间在流逝……' : '正在构思……' }}
+      </p>
       <p v-if="store.error" class="error">{{ store.error }}</p>
     </main>
 
     <footer class="composer">
-      <textarea
-        v-model="draft"
-        rows="2"
-        placeholder="描述你的行动（Enter 发送，Shift+Enter 换行）"
-        :disabled="store.sending"
-        @keydown="onKeydown"
-      />
-      <button class="send" :disabled="store.sending || !draft.trim()" @click="submit">
-        {{ store.sending ? '生成中' : '发送' }}
-      </button>
+      <div class="timebar">
+        <span
+          class="time-label"
+          title="你不说话的时候，世界也会继续运转：NPC 自己活动，你只听得见附近的声音，远处发生的事会写进记忆"
+        >
+          世界会自己动
+        </span>
+        <select v-model.number="tickMinutes" :disabled="busy">
+          <option :value="30">30 分钟</option>
+          <option :value="120">2 小时</option>
+          <option :value="240">4 小时</option>
+          <option :value="720">12 小时</option>
+        </select>
+        <button class="time-btn" :disabled="busy" @click="skipTime">让时间流逝</button>
+        <span v-if="tickSummary" class="time-note">{{ tickSummary }}</span>
+      </div>
+      <div class="input-row">
+        <textarea
+          v-model="draft"
+          rows="2"
+          placeholder="描述你的行动（Enter 发送，Shift+Enter 换行）"
+          :disabled="busy"
+          @keydown="onKeydown"
+        />
+        <button class="send" :disabled="busy || !draft.trim()" @click="submit">
+          {{ store.sending ? '生成中' : revealing ? '回放中' : '发送' }}
+        </button>
+      </div>
     </footer>
   </div>
 </template>
@@ -268,6 +429,9 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 13px;
   animation: breath 1.4s ease-in-out infinite;
 }
+.draft {
+  opacity: 0.78;
+}
 .time-mark {
   align-self: center;
   margin: 6px 0 -4px;
@@ -286,10 +450,65 @@ function onKeydown(e: KeyboardEvent) {
 }
 .composer {
   display: flex;
-  gap: 10px;
-  padding: 12px 18px 16px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 18px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface-1);
+}
+.timebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.time-label {
+  cursor: help;
+  letter-spacing: 0.04em;
+}
+.timebar select {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 6px;
+  outline: none;
+}
+.timebar select:focus {
+  border-color: var(--accent);
+}
+.time-btn {
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.time-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+.time-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.time-note {
+  color: var(--text-faint);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.input-row {
+  display: flex;
+  gap: 10px;
 }
 textarea {
   flex: 1;

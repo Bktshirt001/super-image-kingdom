@@ -26,13 +26,18 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
+
+# 流式阶段回调：{type:"draft", kind, round, items}，由路由层转发到 WebSocket
+OnEvent = Callable[[dict], Awaitable[None]]
 
 from src.core.exceptions import E_NARR_EMPTY, E_SESSION_NOT_FOUND, NotFoundError
 from src.core.schemas.character import CharacterState
 from src.core.schemas.control import RoundState
+from src.core.schemas.memory import EventMemory
 from src.core.schemas.segment import NarrativeSegment, SpeechSegment, StoredSegment
 from src.llm.factory import LLMFactory
-from src.llm.tasks import narrative_task, speech_task
+from src.llm.tasks import narrative_task, speech_task, world_tick_task
 from src.services.attention_service.service import (
     POOL_MAX,
     AttentionService,
@@ -50,6 +55,15 @@ from src.services.control_service.service import (
 from src.services.memory_service.service import MemoryService
 from src.services.narrative_service.orchestrator import closing_narrative, orchestrate, total_duration
 from src.services.narrative_service.player_segment import build_player_segment
+from src.services.narrative_service.tick import (
+    TICK_SILENCE_TEXT,
+    clamp_tick_minutes,
+    group_states_by_area,
+    is_audible,
+    offscreen_importance,
+    offscreen_summary,
+    pick_tick_areas,
+)
 from src.services.snapshot_service.service import SnapshotService
 from src.services.space_service.service import (
     SpaceService,
@@ -99,6 +113,7 @@ class NarrativeService:
         profile=None,
         branch_id: str = "main",
         mode: str = "player",
+        on_event: OnEvent | None = None,
     ) -> dict:
         session = await self._sessions.get(session_id)
         if session is None:
@@ -166,12 +181,23 @@ class NarrativeService:
             )
             speaker_briefs, passive_briefs = AttentionService.briefs_for(candidates, states)
 
+            round_no = round_state.chain_count + 1
+            narrative_partial = None
+            speech_partial = None
+            if on_event is not None:
+                async def _emit_draft(kind: str, items: list[dict], _r: int = round_no) -> None:
+                    await on_event({"type": "draft", "kind": kind, "round": _r, "items": items})
+
+                narrative_partial = lambda items: _emit_draft("narrative", items)
+                speech_partial = lambda items: _emit_draft("speech", items)
+
             narratives, speeches = await asyncio.gather(
                 narrative_task.run(client, ctx_text=ctx_text, core=core,
                                    scene=scene, story_time=new_time, user_input=user_input,
-                                   passive=passive_briefs),
+                                   passive=passive_briefs, on_partial=narrative_partial),
                 speech_task.run(client, candidates=speaker_briefs, ctx_text=ctx_text,
-                                core=core, scene=scene, user_input=user_input),
+                                core=core, scene=scene, user_input=user_input,
+                                on_partial=speech_partial),
             )
 
             segments, round_dropped = orchestrate(narratives, speeches)
@@ -294,6 +320,232 @@ class NarrativeService:
                 "speakers": [n.model_dump() for n in candidates.speakers] if candidates else [],
                 "passive": [n.model_dump() for n in candidates.passive] if candidates else [],
                 "scores": [s.model_dump() for s in candidates.scores] if candidates else [],
+            },
+            "space": {
+                "location_id": location_id,
+                "player_area": positions.get(protagonist) or player_area,
+                "areas": [a.model_dump() for a in graph.areas],
+                "positions": positions,
+            },
+            "memory": {
+                "aged_kept": len(aged.kept),
+                "aged_downgraded": len(aged.downgraded),
+                "aged_dropped": len(aged.dropped),
+                "reset": reset,
+            },
+            "llm": {
+                "provider": getattr(client, "provider", "unknown"),
+                "model": getattr(client, "model", "unknown"),
+                "prompt_tokens_est": estimate_tokens(ctx_text),
+            },
+        }
+
+    async def produce_tick(
+        self,
+        session_id: str,
+        *,
+        minutes: int | None = None,
+        scene: str = "",
+        profile=None,
+        branch_id: str = "main",
+        on_event: OnEvent | None = None,
+    ) -> dict:
+        """世界自主运转：玩家不说话，时间照走，NPC 在各自区域里活动。
+
+        只有「听得见」的区域（同区 hear_cost=0、相邻=1）才变成剧情片段；
+        听不见的区域不打断剧情，写成一条事件记忆，之后可以被角色「听说过」。
+        """
+        session = await self._sessions.get(session_id)
+        if session is None:
+            raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+
+        client = LLMFactory.get(profile)
+        elapsed = clamp_tick_minutes(minutes)
+
+        # 1) 推进时间 + 落节点（一次 tick 只推进一次，动作类型「等待」）
+        new_time = await self._timeline.advance(session_id, elapsed)
+        node = await self._timeline.commit_turn(
+            session_id, new_time, elapsed, "等待", scene or None
+        )
+
+        # 2) 上下文：热窗口 + 往事 + 世界观核心
+        ctx_text = await self._memory.hot_text(session_id, branch_id)
+        events_text = await self._memory.events_text(session_id, branch_id, keyword="")
+        if events_text:
+            ctx_text = (
+                f"{ctx_text}\n\n【相关往事】\n{events_text}"
+                if ctx_text
+                else f"【相关往事】\n{events_text}"
+            )
+        core = await self._world.load_core(session.get("world_id"))
+
+        states = await self._characters.list_states(session_id, branch_id, limit=POOL_MAX)
+        location_id = (scene or "default_scene").strip()
+        protagonist = session.get("protagonist_id") or "player"
+        npc_states = [s for s in states if s.char_id != protagonist]
+
+        graph, positions, player_area = await self._prepare_space(
+            session_id, branch_id, location_id, scene, npc_states, protagonist, client
+        )
+        names = {s.char_id: s.name for s in npc_states if s.name}
+        player_name = await self._characters.name_of(session_id, protagonist) or "玩家"
+        names.setdefault(protagonist, player_name)
+
+        # 3) 按区域演算：听得见的进剧情流，听不见的进事件记忆
+        groups = group_states_by_area(npc_states, positions, graph)
+        tick_areas = pick_tick_areas(graph, groups, player_area)
+        collected: list = []
+        offscreen_segments: list = []
+        offscreen_events: list[dict] = []
+        heard_areas: list[str] = []
+
+        for area_index, area_id in enumerate(tick_areas):
+            area_name = graph.area_name(area_id)
+            briefs = [self._characters.brief_from_state(s) for s in groups.get(area_id, [])]
+            audible = is_audible(graph, player_area, area_id)
+            tick_partial = None
+            if on_event is not None:
+                async def _emit_tick(items: list[dict], _aid: str = area_id,
+                                     _aname: str = area_name,
+                                     _round: int = area_index + 1) -> None:
+                    await on_event({
+                        "type": "draft", "kind": "tick", "area_id": _aid,
+                        "area_name": _aname, "round": _round, "items": items,
+                    })
+
+                tick_partial = _emit_tick
+            segments = await world_tick_task.run(
+                client,
+                area_id=area_id,
+                area_name=area_name,
+                scene=scene,
+                story_time=new_time,
+                elapsed_min=elapsed,
+                core=core,
+                ctx_text=ctx_text,
+                briefs=briefs,
+                audible=audible,
+                on_partial=tick_partial,
+            )
+            if not segments:
+                continue
+            if audible:
+                collected.extend(segments)
+                heard_areas.append(area_id)
+                continue
+            offscreen_segments.extend(segments)
+            event = EventMemory(
+                event_id=f"evt_{uuid.uuid4().hex[:12]}",
+                session_id=session_id,
+                branch_id=branch_id,
+                time_mark=new_time.total_minutes,
+                participants=[
+                    s.char_id for s in segments if isinstance(s, SpeechSegment)
+                ],
+                summary=offscreen_summary(area_name, segments),
+                importance=offscreen_importance(segments),
+                tags=["tick", area_id],
+            )
+            event_id = await self._memory.save_event(event)
+            offscreen_events.append({
+                "area_id": area_id,
+                "area_name": area_name,
+                "segments": len(segments),
+                "event_id": event_id,
+            })
+
+        if not collected:
+            collected = [closing_narrative(TICK_SILENCE_TEXT)]
+
+        # 4) 落库（seq 连续，story_min 统一为本段结束时刻）
+        seq = await self._memory_repo.next_seq(session_id, branch_id)
+        stored: list[StoredSegment] = []
+        for seg in collected:
+            stored.append(StoredSegment(
+                seg_id=f"seg_{uuid.uuid4().hex[:12]}",
+                session_id=session_id,
+                branch_id=branch_id,
+                node_id=node.node_id,
+                seq=seq,
+                story_min=new_time.total_minutes,
+                segment=seg,
+            ))
+            seq += 1
+        await self._memory.append_turn_segments(session_id, branch_id, stored)
+
+        # 5) 说过话的人（含听不见的区域）刷新冷却与出场计数
+        speaker_ids = [
+            s.char_id
+            for s in [*collected, *offscreen_segments]
+            if isinstance(s, SpeechSegment)
+        ]
+        if speaker_ids:
+            await self._characters.touch_speakers(
+                session_id, branch_id, speaker_ids, new_time.total_minutes
+            )
+
+        # 6) 增量移动：从本段所有旁白里读「谁走到哪」（听不见的区域也会动）
+        if self._space is not None and graph.areas:
+            narrative_text = "".join(
+                s.content
+                for s in [*collected, *offscreen_segments]
+                if isinstance(s, NarrativeSegment)
+            )
+            positions = await self._space.apply_and_save(
+                session_id, branch_id, graph, positions, narrative_text, names,
+                protagonist=protagonist,
+            )
+
+        # 7) 记忆老化与长跃迁（阈值 240 分钟，4 小时以上的跳过会触发摘要归档）
+        aged = await self._memory.age_events(
+            session_id, branch_id, new_time.total_minutes
+        )
+        reset = await self._memory.maybe_reset_on_long_jump(
+            session_id, branch_id,
+            duration_min=elapsed,
+            story_min=new_time.total_minutes,
+            client=client,
+            participants=list(names.values()),
+        )
+
+        # 8) 节点快照
+        if self._snapshots is not None:
+            await self._snapshots.capture(
+                session_id=session_id,
+                branch_id=branch_id,
+                node_id=node.node_id,
+                story_time=new_time,
+                memory_digest=events_text
+                or f"{new_time.label()} · 时间流逝 {elapsed} 分钟",
+                positions=positions,
+                graph_version=graph.graph_version,
+                hot_tail=[s.model_dump(mode="json") for s in stored[-3:]],
+            )
+
+        await self._sessions.update(session_id, state="idle")
+
+        return {
+            "node_id": node.node_id,
+            "story_time": new_time.model_dump(),
+            "story_label": new_time.label(),
+            "period": new_time.period(),
+            "duration_min": elapsed,
+            "duration_source": "time_passed",
+            "duration_note": "时间流逝",
+            "segments": [s.model_dump() for s in collected],
+            "total_duration": total_duration(collected),
+            "dropped": [],
+            "seq_from": stored[0].seq if stored else 0,
+            "seq_to": stored[-1].seq if stored else 0,
+            "signal": "stop",
+            "chain_count": 0,
+            "hit_hard_limit": False,
+            "tick": {
+                "minutes": elapsed,
+                "heard_areas": heard_areas,
+                "offscreen": offscreen_events,
+                "offscreen_count": len(offscreen_events),
+                "heard_segments": len(collected),
             },
             "space": {
                 "location_id": location_id,

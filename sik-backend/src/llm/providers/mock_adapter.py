@@ -131,6 +131,8 @@ class MockAdapter(BaseLLMClient):
         joined = "\n".join(m.content for m in messages)
         if "task:character_update" in joined:
             data = {"updates": []}
+        elif "task:entity_scan" in joined:
+            data = {"mentions": []}
         elif "task:suggest" in joined:
             data = self._suggest()
         elif "task:world_tick" in joined:

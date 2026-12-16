@@ -23,6 +23,8 @@ from src.utils.token_counter import estimate_tokens, fit_within
 HOT_TOKEN_BUDGET = 700
 EVENT_TOKEN_BUDGET = 300
 EVENT_INJECT_MAX = 6
+# 每次对话最多「听说」几条不在场事件（不重复回灌）
+RUMOR_MAX = 2
 
 
 class MemoryService:
@@ -101,6 +103,30 @@ class MemoryService:
             return ""
         lines = [f"- {e.summary}" for e in picked[:limit]]
         return fit_within("\n".join(lines), EVENT_TOKEN_BUDGET)
+
+    async def take_rumors(self, session_id: str, branch_id: str = "main",
+                          *, now_min: int = 0, limit: int = RUMOR_MAX) -> list[EventMemory]:
+        """不在场事件「传闻回灌」：取还没听说过的那几条（tags 含 tick，trigger_count=0），
+        并立刻标记为已听过（trigger_count+1），所以只会回灌一次，不会每轮复读。"""
+        if self._events is None:
+            return []
+        lister = getattr(self._events, "list_rumors", None)
+        if lister is None:
+            return []
+        try:
+            events = await lister(session_id, branch_id, limit=limit)
+        except Exception:
+            return []
+        events = list(events)[:limit]
+        if not events:
+            return []
+        touch = getattr(self._events, "touch", None)
+        if touch is not None:
+            try:
+                await touch([e.event_id for e in events], now_min)
+            except Exception:
+                pass
+        return events
 
     async def age_events(self, session_id: str, branch_id: str = "main",
                          now_min: int = 0, limit: int = 200) -> AgingResult:

@@ -12,6 +12,7 @@ from src.core.exceptions import E_CHAR_SCHEMA
 from src.core.schemas.character import CharacterBrief, CharacterState, CharacterUpdate, Mention
 from src.persistence.sqlite_character_repo import SqliteCharacterRepo
 from src.services.character_service.growth import apply_character_update, is_changed, update_summary
+from src.services.character_service.mentions import dedupe_mentions
 from src.utils.text_helper import new_id, short
 
 DEFAULT_TALKATIVENESS = {"main": 1, "supporting": 0, "extra": -1}
@@ -70,6 +71,17 @@ class CharacterService:
         """动态建档：旁白里出现的新人物，落成 extra 级角色，供后续复用。"""
         if not mention.name:
             raise ValueError(E_CHAR_SCHEMA)
+        profile = {
+            "identity": mention.identity or "未知",
+            "appearance": mention.appearance or "未知",
+            "personality": mention.personality or "未知",
+            "speech_style": mention.speech_style or "未知",
+            "relation": "陌生",
+        }
+        if mention.details:
+            profile["details"] = mention.details
+        if mention.sample:
+            profile["sample"] = mention.sample
         state = CharacterState(
             char_id=mention.char_id or new_id("char"),
             session_id=session_id,
@@ -80,16 +92,29 @@ class CharacterService:
             first_appear_min=story_min,
             last_triggered_min=story_min,
             weight=3,
-            notes=json.dumps({
-                "identity": mention.identity or "未知",
-                "appearance": mention.appearance or "未知",
-                "personality": mention.personality or "未知",
-                "speech_style": mention.speech_style or "未知",
-                "relation": "陌生",
-            }, ensure_ascii=False),
+            notes=json.dumps(profile, ensure_ascii=False),
         )
         await self._repo.upsert(state)
         return state
+
+    async def create_new_mentions(self, session_id: str, mentions: list[Mention],
+                                  *, branch_id: str = "main", story_min: int = 0,
+                                  existing_states: list[CharacterState] | None = None) -> list[CharacterState]:
+        """批量自动建档：先按 0.85 相似度/别名去重（含本次已建档的），再逐条落成 extra/supporting。"""
+        if not mentions:
+            return []
+        if existing_states is None:
+            existing_states = await self.list_states(session_id, branch_id, limit=200)
+        known = [s.name for s in existing_states if s.name]
+        fresh, _ = dedupe_mentions(mentions, known)
+        created: list[CharacterState] = []
+        for mention in fresh:
+            state = await self.create_from_mention(
+                session_id, mention, branch_id=branch_id, story_min=story_min
+            )
+            created.append(state)
+            known.append(mention.name)
+        return created
 
     async def touch_speakers(self, session_id: str, branch_id: str,
                              char_ids: list[str], now_min: int) -> None:

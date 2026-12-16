@@ -66,6 +66,22 @@ class SqliteEventRepo:
             )
             return [_row_to_event(dict(x)) for x in r.mappings()]
 
+    async def list_rumors(self, session_id: str, branch_id: str = "main",
+                          limit: int = 2) -> list[EventMemory]:
+        """不在场事件（tick 写入、tags 含 tick）且还没被「听说过」的，按时间从早到晚。"""
+        async with db.read_session() as s:
+            r = await s.execute(
+                text(
+                    "SELECT event_id, session_id, branch_id, time_mark, participants, summary, "
+                    "importance, tags, memory_level, last_triggered_min, trigger_count, status "
+                    "FROM event_memory WHERE session_id = :sid AND branch_id = :bid "
+                    "AND status != 'cold' AND trigger_count = 0 AND tags LIKE '%\"tick\"%' "
+                    "ORDER BY time_mark ASC LIMIT :n"
+                ),
+                {"sid": session_id, "bid": branch_id, "n": limit},
+            )
+            return [_row_to_event(dict(x)) for x in r.mappings()]
+
     async def search(self, session_id: str, keyword: str, branch_id: str = "main",
                      limit: int = 10) -> list[EventMemory]:
         """演示阶段用 LIKE 兜底召回；FTS5/向量检索走 RetrieverBase 二期接入。"""

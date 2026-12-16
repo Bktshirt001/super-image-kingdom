@@ -19,7 +19,10 @@
 片段自身的 duration 只表示叙事时长，不参与剧情时钟。玩家片段 duration=0，不占时长，
 也不占 max_segments 的 8 段生成预算（否则玩家自己的话会被挤掉）。
 
-仍未接入：定稿后实体扫描（自动建档）、世界观衍生。
+ 11. 节点快照。
+ 12. 轮末实体扫描：本轮新出现的有名人物按 0.85 相似度去重后自动建档（mock/失败静默跳过）。
+
+仍未接入：世界观衍生。
 """
 
 from __future__ import annotations
@@ -37,7 +40,14 @@ from src.core.schemas.control import RoundState
 from src.core.schemas.memory import EventMemory
 from src.core.schemas.segment import NarrativeSegment, SpeechSegment, StoredSegment
 from src.llm.factory import LLMFactory
-from src.llm.tasks import character_update_task, narrative_task, speech_task, suggest_task, world_tick_task
+from src.llm.tasks import (
+    character_update_task,
+    entity_scan_task,
+    narrative_task,
+    speech_task,
+    suggest_task,
+    world_tick_task,
+)
 from src.services.attention_service.service import (
     POOL_MAX,
     AttentionService,
@@ -154,8 +164,18 @@ class NarrativeService:
             session_id, new_time, duration.duration_min, action_type, scene or None
         )
 
-        # 2) 上下文三件套
+        # 2) 上下文三件套：热窗口 + 「听来的传闻」（不在场事件只回灌一次）+ 线索往事
         ctx_text = await self._memory.hot_text(session_id, branch_id)
+        rumors = await self._memory.take_rumors(
+            session_id, branch_id, now_min=new_time.total_minutes
+        )
+        if rumors:
+            rumor_lines = "\n".join(f"- {e.summary}" for e in rumors)
+            block = (
+                "【你后来听人说起（你当时不在场，只能以转述口吻提及，不要当成亲眼所见）】\n"
+                f"{rumor_lines}"
+            )
+            ctx_text = f"{ctx_text}\n\n{block}" if ctx_text else block
         events_text = await self._memory.events_text(
             session_id, branch_id, keyword=user_input
         )
@@ -304,6 +324,11 @@ class NarrativeService:
         growth = await self._update_growth(
             client, npc_states, collected, user_input=user_input
         )
+        # 6.3) 实体扫描：本轮新出现的有名人物自动建档（按 0.85 相似度去重）
+        new_characters = await self._scan_entities(
+            client, session_id, branch_id, collected,
+            states=states, story_min=new_time.total_minutes, user_input=user_input,
+        )
 
         # 6.5) 记忆老化：事件降级零 Token；长跃迁需真实模型摘要，摘要失败则不清空
         aged = await self._memory.age_events(
@@ -368,6 +393,8 @@ class NarrativeService:
                 "reset": reset,
             },
             "growth": growth,
+            "new_characters": new_characters,
+            "rumors": [e.summary for e in rumors],
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
                 "model": getattr(client, "model", "unknown"),
@@ -537,6 +564,11 @@ class NarrativeService:
         growth = await self._update_growth(
             client, npc_states, [*collected, *offscreen_segments]
         )
+        # 6.6) 实体扫描：听不见区域里出现的新人物也自动建档
+        new_characters = await self._scan_entities(
+            client, session_id, branch_id, [*collected, *offscreen_segments],
+            states=states, story_min=new_time.total_minutes,
+        )
 
         # 7) 记忆老化与长跃迁（阈值 240 分钟，4 小时以上的跳过会触发摘要归档）
         aged = await self._memory.age_events(
@@ -602,6 +634,7 @@ class NarrativeService:
                 "reset": reset,
             },
             "growth": growth,
+            "new_characters": new_characters,
             "llm": {
                 "provider": getattr(client, "provider", "unknown"),
                 "model": getattr(client, "model", "unknown"),
@@ -650,6 +683,57 @@ class NarrativeService:
         if not updates:
             return []
         return await self._characters.apply_updates(states, updates)
+
+    async def _scan_entities(
+        self,
+        client,
+        session_id: str,
+        branch_id: str,
+        segments: list,
+        *,
+        states: list[CharacterState],
+        story_min: int,
+        user_input: str = "",
+    ) -> list[dict]:
+        """轮末实体扫描：本轮新出现的有名人物自动建档（0.85 去重）；mock/失败静默跳过。"""
+        if getattr(client, "provider", "") == "mock":
+            return []
+        lines: list[str] = []
+        if user_input:
+            lines.append(f"玩家行动：{user_input}")
+        for seg in segments:
+            if isinstance(seg, NarrativeSegment):
+                lines.append(seg.content)
+            elif isinstance(seg, SpeechSegment):
+                lines.append(f"{seg.name}：{seg.text}")
+        transcript = "\n".join(lines)[:1600]
+        if not transcript.strip():
+            return []
+        known = [s.name for s in states if s.name]
+        try:
+            mentions = await entity_scan_task.run(
+                client, transcript=transcript, known_names=known
+            )
+        except Exception:
+            return []
+        if not mentions:
+            return []
+        try:
+            created = await self._characters.create_new_mentions(
+                session_id, mentions, branch_id=branch_id,
+                story_min=story_min, existing_states=states,
+            )
+        except Exception:
+            return []
+        return [
+            {
+                "char_id": s.char_id,
+                "name": s.name,
+                "identity": CharacterService.profile_dict(s).get("identity", "未知"),
+                "tier": s.tier,
+            }
+            for s in created
+        ]
 
     async def _resolve_scene(self, session: dict, scene: str | None) -> str:
         """玩家没传场景时，回落到这个世界的默认场景（world.json 的 default_scene）。"""

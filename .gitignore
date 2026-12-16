@@ -24,12 +24,9 @@ _run.err.log
 
 # 运行时数据：
 #   data/sik.db* 含 API Key 与存档，绝不能入库；
-#   data/worlds/ 是世界观内容，data/sik/*.sik 是打包好的角色卡，这两类入库。
+#   data/worlds/ 是世界观内容与按世界存放的角色卡（<世界>/cards/*.sik），这类入库。
 data/*
 !data/worlds/
-!data/sik/
-data/sik/*
-!data/sik/*.sik
 data/logs/
 data/assets/
 data/.write_probe

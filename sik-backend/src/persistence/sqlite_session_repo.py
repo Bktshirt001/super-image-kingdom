@@ -36,12 +36,15 @@ class SqliteSessionRepo:
             row = r.mappings().first()
             return dict(row) if row else None
 
-    async def list(self, limit: int = 100) -> list[dict[str, Any]]:
+    async def list(self, limit: int = 100, world_id: str | None = None) -> list[dict[str, Any]]:
+        sql = f"SELECT {_COLS} FROM session"  # noqa: S608
+        params: dict[str, Any] = {"n": max(1, min(limit, 500))}
+        if world_id:
+            sql += " WHERE world_id = :wid"
+            params["wid"] = world_id
+        sql += " ORDER BY updated_at DESC LIMIT :n"
         async with db.read_session() as s:
-            r = await s.execute(
-                text(f"SELECT {_COLS} FROM session ORDER BY updated_at DESC LIMIT :n"),  # noqa: S608
-                {"n": limit},
-            )
+            r = await s.execute(text(sql), params)
             return [dict(x) for x in r.mappings()]
 
     async def delete(self, session_id: str) -> bool:

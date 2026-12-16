@@ -1,35 +1,48 @@
 """`.sik` 卡库路由：导入、列表、读取、删除。
 
-导入只做「解包 → 落盘 → 登记」，不做 ST 转换（那是 converter_service 的事）。
+角色卡按世界分文件夹：`data/worlds/<world_id>/cards/<card_id>.sik`。
+导入只做「解包 → 落盘到目标世界 → 登记」，不做 ST 转换（那是 converter_service 的事）。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, UploadFile
+from fastapi import APIRouter, Depends, Form, UploadFile
 
 from src.api.deps import container
 from src.core.di import Container
 from src.core.exceptions import E_BAD_REQUEST, E_SIK_NO_CARD, AppError, NotFoundError
+from src.utils.world_paths import check_world_id
 
 router = APIRouter(prefix="/api/sik", tags=["sik"])
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
+def _world_exists(c: Container, world_id: str) -> bool:
+    if world_id == "demo":
+        return True
+    return any(w["world_id"] == world_id for w in c.world.list_worlds())
+
+
 @router.get("")
-async def list_cards(q: str = "", limit: int = 200, c: Container = Depends(container)) -> dict:
-    items = await c.sik.list_cards(q, limit)
-    return {"items": items, "count": len(items), "dir": str(c.sik.store_dir)}
+async def list_cards(q: str = "", world_id: str | None = None, limit: int = 200,
+                     c: Container = Depends(container)) -> dict:
+    items = await c.sik.list_cards(q, limit, world_id=world_id)
+    return {"items": items, "count": len(items), "dir": str(c.sik.worlds_dir)}
 
 
 @router.post("/import")
-async def import_card(file: UploadFile, c: Container = Depends(container)) -> dict:
+async def import_card(file: UploadFile, world_id: str = Form(default="demo"),
+                      c: Container = Depends(container)) -> dict:
     data = await file.read()
     if not data:
         raise AppError(E_BAD_REQUEST, "空文件")
     if len(data) > MAX_UPLOAD_BYTES:
         raise AppError(E_BAD_REQUEST, "文件超过 32MB")
-    meta = await c.sik.import_bytes(data, source="import",
+    wid = check_world_id(world_id)
+    if not _world_exists(c, wid):
+        raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+    meta = await c.sik.import_bytes(data, world_id=wid, source="import",
                                     origin_ref={"filename": file.filename})
     return {"ok": True, "card": meta}
 
@@ -40,9 +53,10 @@ async def get_card(card_id: str, c: Container = Depends(container)) -> dict:
         card = await c.sik.get_card(card_id)
     except AppError as exc:
         raise NotFoundError(E_SIK_NO_CARD, "卡不存在", detail={"card_id": card_id}) from exc
+    meta = await c.sik.meta_of(card_id)
     payload = card.model_dump(by_alias=True, mode="json")
     return {"ok": True, "card": payload,
-            "path": str(c.sik.path_of(card_id))}
+            "path": meta["file_path"] if meta else ""}
 
 
 @router.delete("/{card_id}")

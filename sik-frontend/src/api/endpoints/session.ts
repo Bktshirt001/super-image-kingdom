@@ -65,6 +65,9 @@ export interface TurnResult {
   seq_from: number
   seq_to: number
   llm: { provider: string; model: string; prompt_tokens_est: number }
+  signal?: string
+  chain_count?: number
+  hit_hard_limit?: boolean
 }
 
 export interface TimelineNode {
@@ -78,14 +81,23 @@ export interface TimelineNode {
   status: string
 }
 
+export type TurnMode = 'player' | 'auto'
+
 export const sessionApi = {
-  create: (payload: { title?: string; demo?: boolean; world_id?: string | null }) =>
-    http.post<never, SessionRow>('/sessions', payload),
-  list: () => http.get<never, SessionRow[]>('/sessions'),
+  create: (payload: {
+    title?: string
+    demo?: boolean
+    world_id?: string | null
+    cards?: string[]
+  }) => http.post<never, SessionRow>('/sessions', payload),
+  list: (worldId?: string) =>
+    http.get<never, SessionRow[]>('/sessions', {
+      params: worldId ? { world_id: worldId } : undefined,
+    }),
   detail: (id: string) => http.get<never, SessionDetail>(`/sessions/${id}`),
   remove: (id: string) => http.delete<never, { ok: boolean }>(`/sessions/${id}`),
-  turn: (id: string, input: string, scene?: string) =>
-    http.post<never, TurnResult>(`/sessions/${id}/turn`, { input, scene }),
+  turn: (id: string, input: string, scene?: string, mode: TurnMode = 'player') =>
+    http.post<never, TurnResult>(`/sessions/${id}/turn`, { input, scene, mode }),
   segments: (id: string, sinceSeq = 0) =>
     http.get<never, { items: StoredSegment[]; story_time: StoryTime }>(
       `/sessions/${id}/segments`,

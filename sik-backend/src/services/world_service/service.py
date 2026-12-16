@@ -12,6 +12,7 @@ scope（本期）：
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -134,6 +135,45 @@ class WorldService:
 
     def list_entries(self, world_id: str | None) -> list[WorldEntry]:
         return self._load(world_id)
+
+    def card_count(self, world_id: str | None) -> int:
+        """该世界卡片目录里的 .sik 数量（data/worlds/<world>/cards/）。"""
+        path = self._world_path(world_id) / "cards"
+        if not path.is_dir():
+            return 0
+        return len(list(path.glob("*.sik")))
+
+    def list_worlds(self) -> list[dict]:
+        """扫描 worlds 目录，列出可用世界书（供前端新建会话下拉选择）。
+
+        世界目录可以是「只有 md」或「只有 cards/」或两者都有；
+        卡库按世界分文件夹后，只建了卡片目录的世界也算一个世界。
+        """
+        out: list[dict] = []
+        if not self._worlds_dir.is_dir():
+            return out
+        for path in sorted(self._worlds_dir.iterdir()):
+            if not path.is_dir():
+                continue
+            files = sorted(path.glob("*.md"))
+            cards = sorted((path / "cards").glob("*.sik")) if (path / "cards").is_dir() else []
+            if not files and not cards:
+                continue
+            entries = self._load(path.name) if files else []
+            meta: dict[str, Any] = {}
+            if files:
+                meta, _ = parse_front_matter(files[0].read_text(encoding="utf-8"))
+            stamps = [p.stat().st_mtime for p in [*files, *cards]] or [path.stat().st_mtime]
+            out.append({
+                "world_id": path.name,
+                "name": str(meta.get("world") or meta.get("name") or path.name),
+                "file_count": len(files),
+                "entry_count": len(entries),
+                "core_count": sum(1 for e in entries if e.importance >= CORE_IMPORTANCE),
+                "card_count": len(cards),
+                "updated_at": datetime.fromtimestamp(max(stamps)).isoformat(timespec="seconds"),
+            })
+        return out
 
     # ---- 三层加载 ----
     async def load_core(self, world_id: str | None) -> str:

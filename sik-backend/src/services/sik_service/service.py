@@ -29,6 +29,7 @@ from src.core.exceptions import (
     AppError,
 )
 from src.core.schemas.sik import SikCard
+from src.utils.world_paths import card_file, check_world_id
 
 MAGIC = b"SIKK"
 TAIL = b"KISS"
@@ -260,51 +261,86 @@ def inspect(data: bytes) -> dict[str, Any]:
 
 
 class SikService:
-    """容器 + 卡库：负责落盘、登记、查重；不含任何运行时状态。"""
+    """容器 + 卡库：负责落盘、登记、查重；不含任何运行时状态。
 
-    def __init__(self, repo=None, store_dir: Path | str | None = None) -> None:
+    角色卡按世界分文件夹存放：`data/worlds/<world_id>/cards/<card_id>.sik`。
+    一张卡的指纹全局唯一；换世界导入会把它迁到新世界的卡片目录。
+    """
+
+    def __init__(self, repo=None, worlds_dir: Path | str | None = None) -> None:
         self._repo = repo
-        self._store_dir = Path(store_dir) if store_dir else Path("data/sik")
-        self._store_dir.mkdir(parents=True, exist_ok=True)
+        self._worlds_dir = Path(worlds_dir) if worlds_dir else Path("data/worlds")
 
     @property
-    def store_dir(self) -> Path:
-        return self._store_dir
+    def worlds_dir(self) -> Path:
+        return self._worlds_dir
 
     def pack_to_bytes(self, card: SikCard, assets: dict[str, bytes] | None = None) -> bytes:
         return pack(card, assets)
 
-    def path_of(self, card_id: str) -> Path:
-        return self._store_dir / f"{card_id}.sik"
+    def path_of(self, card_id: str, world_id: str | None = "demo") -> Path:
+        return card_file(world_id, card_id, worlds_root=self._worlds_dir)
 
-    async def import_bytes(self, data: bytes, *, source: str = "manual",
+    async def import_bytes(self, data: bytes, *, world_id: str | None = "demo",
+                           source: str = "manual",
                            origin_ref: dict | None = None) -> dict[str, Any]:
-        """解包 → 落盘 → 登记。指纹重复时返回已有卡，不覆盖。"""
+        """解包 → 落盘到目标世界 → 登记。同世界重复导入不覆盖，换世界导入则迁移。"""
+        wid = check_world_id(world_id)
         card, _assets = unpack(data)
         fp = fingerprint(card)
         existing = await self._repo.find_by_fingerprint(fp) if self._repo else None
         if existing:
-            return {**existing, "duplicate": True}
+            old_world = existing.get("world_id") or "demo"
+            if old_world == wid:
+                return {**existing, "duplicate": True}
+            # 同一张卡换世界导入：档案跟着走，旧世界的卡文件清掉
+            card_id = existing["card_id"]
+            path = self.path_of(card_id, wid)
+            _write_card_file(path, data)
+            old_path = existing.get("file_path")
+            if old_path and Path(old_path) != path:
+                try:
+                    Path(old_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if self._repo:
+                await self._repo.save_card(
+                    card_id=card_id, name=existing.get("name") or card.meta.name,
+                    sha256=fp, file_path=str(path),
+                    source=existing.get("source") or source,
+                    origin_ref=existing.get("origin_ref") or origin_ref,
+                    tags=existing.get("tags") or card.meta.tags,
+                    world_id=wid,
+                )
+            return {**existing, "world_id": wid, "file_path": str(path),
+                    "duplicate": False, "moved_from": old_world}
 
         card.meta.fingerprint = card.meta.fingerprint or fp
-        path = self.path_of(card.meta.card_id)
+        path = self.path_of(card.meta.card_id, wid)
         _write_card_file(path, data)
         if self._repo:
             await self._repo.save_card(
                 card_id=card.meta.card_id, name=card.meta.name,
                 sha256=fp, file_path=str(path), source=source,
-                origin_ref=origin_ref, tags=card.meta.tags,
+                origin_ref=origin_ref, tags=card.meta.tags, world_id=wid,
             )
         return {
-            "card_id": card.meta.card_id, "name": card.meta.name,
+            "card_id": card.meta.card_id, "name": card.meta.name, "world_id": wid,
             "fingerprint": fp, "file_path": str(path), "duplicate": False,
             "size_bytes": len(data),
         }
 
-    async def list_cards(self, query: str = "", limit: int = 200) -> list[dict]:
+    async def list_cards(self, query: str = "", limit: int = 200,
+                         world_id: str | None = None) -> list[dict]:
         if self._repo is None:
             return []
-        return await self._repo.list_cards(query, limit)
+        wid = check_world_id(world_id) if world_id else None
+        return await self._repo.list_cards(query, limit, world_id=wid)
+
+    async def meta_of(self, card_id: str) -> dict[str, Any] | None:
+        if self._repo is None:
+            return None
+        return await self._repo.get_card_meta(card_id)
 
     async def get_card(self, card_id: str) -> SikCard:
         meta = await self._repo.get_card_meta(card_id) if self._repo else None

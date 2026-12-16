@@ -20,16 +20,23 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  async function createDemo() {
-    const row = await sessionApi.create({ title: '酒馆的一夜', demo: true, world_id: 'demo' })
+  async function create(payload: {
+    title?: string
+    demo?: boolean
+    world_id?: string | null
+    cards?: string[]
+  }) {
+    const row = await sessionApi.create(payload)
     await load()
     return row
   }
 
+  async function createDemo() {
+    return create({ title: '酒馆的一夜', demo: true, world_id: 'demo' })
+  }
+
   async function createBlank(title = '未命名冒险') {
-    const row = await sessionApi.create({ title, world_id: 'demo' })
-    await load()
-    return row
+    return create({ title, world_id: 'demo' })
   }
 
   async function remove(id: string) {
@@ -37,5 +44,5 @@ export const useSessionStore = defineStore('session', () => {
     await load()
   }
 
-  return { items, loading, error, load, createDemo, createBlank, remove }
+  return { items, loading, error, load, create, createDemo, createBlank, remove }
 })

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { sessionApi, type Segment, type TurnResult } from '../api/endpoints/session'
+import { sessionApi, type Segment, type TurnMode, type TurnResult } from '../api/endpoints/session'
 import type { ApiError } from '../api/http'
 
 export interface DisplaySegment {
@@ -53,15 +53,16 @@ export const useStoryStore = defineStore('story', () => {
     merge(page.items.map((s) => ({ seq: s.seq, storyMin: s.story_min, segment: s.segment })))
   }
 
-  async function send(input: string) {
+  async function send(input: string, mode: TurnMode = 'player') {
     const text = input.trim()
     if (!text || !sessionId.value || sending.value) return
     sending.value = true
     error.value = ''
     try {
-      const result = await sessionApi.turn(sessionId.value, text)
+      const result = await sessionApi.turn(sessionId.value, text, undefined, mode)
       lastMeta.value = result
       storyLabel.value = result.story_label
+      // 时间跳变按「这一轮走完后的时刻」记，时间水印才能显示「过去了多久」
       merge(
         result.segments.map((segment, i) => ({
           seq: result.seq_from + i,

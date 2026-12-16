@@ -12,6 +12,7 @@ const store = useStoryStore()
 const draft = ref('')
 const scroller = ref<HTMLElement | null>(null)
 const loadError = ref('')
+const mode = ref<'player' | 'auto'>('player')
 
 const SOURCE_LABEL: Record<string, string> = {
   player_declared: '按你说的时长',
@@ -89,7 +90,7 @@ async function submit() {
   const text = draft.value
   if (!text.trim() || store.sending) return
   draft.value = ''
-  await store.send(text)
+  await store.send(text, mode.value)
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -105,6 +106,17 @@ function onKeydown(e: KeyboardEvent) {
     <header class="bar">
       <button class="back" @click="router.push('/')">← 会话</button>
       <span class="title">{{ store.title || '…' }}</span>
+      <button
+        class="timeline-link"
+        :disabled="!store.sessionId"
+        @click="router.push(`/session/${store.sessionId}/timeline`)"
+      >
+        时间轴
+      </button>
+      <span class="mode-switch" title="玩家主导：只推进一轮；自动推进：NPC 会自己接话直到停下">
+        <button :class="{ on: mode === 'player' }" @click="mode = 'player'">我主导</button>
+        <button :class="{ on: mode === 'auto' }" @click="mode = 'auto'">自动</button>
+      </span>
       <span class="clock">{{ store.storyLabel }}</span>
       <span v-if="store.lastMeta" class="tick" :title="tickHint">
         +{{ store.lastMeta.duration_min }} 分
@@ -157,7 +169,7 @@ function onKeydown(e: KeyboardEvent) {
 .layout {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   max-width: 900px;
   margin: 0 auto;
   border-left: 1px solid var(--line);
@@ -177,6 +189,39 @@ function onKeydown(e: KeyboardEvent) {
 .title {
   color: var(--text);
   font-size: 14px;
+}
+.timeline-link {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 3px 9px;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.timeline-link:hover {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+.mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.mode-switch button {
+  background: transparent;
+  border: none;
+  padding: 3px 9px;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.mode-switch button.on {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .clock {
   margin-left: auto;

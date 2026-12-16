@@ -26,10 +26,12 @@
 
 ```
 data/
-├── sik.db          全部剧情、角色、设置
-├── assets/         头像、背景图
-├── sik/            .sik 角色卡
-└── worlds/         世界观 Markdown
+├── sik.db              全部剧情、角色、设置
+├── assets/             头像、背景图
+└── worlds/             一个世界一个文件夹（放世界观 Markdown）
+    └── greyhaven/      示例世界：灰港与低魔世界
+        ├── 01-世界基调.md 等
+        └── cards/      这个世界的 .sik 角色卡
 ```
 
 **备份 = 复制整个 `data/` 目录**（建议先关闭程序再复制）。

@@ -10,9 +10,11 @@ from pydantic import BaseModel, Field
 
 from src.api.deps import container
 from src.core.di import Container
-from src.core.exceptions import E_SESSION_NOT_FOUND, NotFoundError
+from src.core.exceptions import (E_BAD_REQUEST, E_SESSION_NOT_FOUND, E_SIK_NO_CARD,
+                                 AppError, NotFoundError)
 from src.core.schemas.character import CharacterState
 from src.services.character_service.service import CharacterService
+from src.utils.world_paths import check_world_id
 
 router = APIRouter(prefix="/api/sessions", tags=["session"])
 
@@ -48,7 +50,24 @@ class AttachCardIn(BaseModel):
     card_id: str
 
 
-async def _attach_card(c: Container, session_id: str, card_id: str) -> dict:
+def _ensure_world(c: Container, world_id: str | None) -> str:
+    wid = check_world_id(world_id)
+    if wid != "demo" and not any(w["world_id"] == wid for w in c.world.list_worlds()):
+        raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+    return wid
+
+
+async def _attach_card(c: Container, session_id: str, card_id: str,
+                       *, world_id: str | None = None) -> dict:
+    meta = await c.sik.meta_of(card_id)
+    if meta is None:
+        raise NotFoundError(E_SIK_NO_CARD, "卡不存在", detail={"card_id": card_id})
+    card_world = meta.get("world_id")
+    if world_id and card_world and card_world != world_id:
+        raise AppError(
+            E_BAD_REQUEST,
+            f"角色卡 {card_id} 属于世界 {card_world}，当前会话世界是 {world_id}",
+        )
     card = await c.sik.get_card(card_id)
     state = CharacterService.state_from_card(card, session_id)
     await c.character_repo.upsert(state)
@@ -62,8 +81,20 @@ async def _attach_card(c: Container, session_id: str, card_id: str) -> dict:
 @router.post("")
 async def create_session(body: CreateSessionIn, c: Container = Depends(container)) -> dict:
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    world_id = _ensure_world(c, body.world_id)
+    # 先校验带上的卡，再落库：避免出现「会话建了但卡不属于这个世界」的半成品
+    for card_id in body.cards:
+        meta = await c.sik.meta_of(card_id)
+        if meta is None:
+            raise NotFoundError(E_SIK_NO_CARD, "卡不存在", detail={"card_id": card_id})
+        card_world = meta.get("world_id")
+        if card_world and card_world != world_id:
+            raise AppError(
+                E_BAD_REQUEST,
+                f"角色卡 {card_id} 属于世界 {card_world}，当前会话世界是 {world_id}",
+            )
     session = await c.session_repo.create(
-        session_id=session_id, title=body.title, world_id=body.world_id, protagonist_id="player"
+        session_id=session_id, title=body.title, world_id=world_id, protagonist_id="player"
     )
 
     if body.demo:
@@ -76,7 +107,11 @@ async def create_session(body: CreateSessionIn, c: Container = Depends(container
 
     attached = []
     for card_id in body.cards:
-        attached.append(await _attach_card(c, session_id, card_id))
+        attached.append(await _attach_card(c, session_id, card_id, world_id=world_id))
+    # attach 可能把 protagonist_id 改成了卡里的主角（如 hero_kael），重新读一次再返回
+    fresh = await c.session_repo.get(session_id)
+    if fresh is not None:
+        session = fresh
     if attached:
         session["cards"] = attached
     return session
@@ -88,8 +123,15 @@ async def attach_card(session_id: str, body: AttachCardIn,
     session = await c.session_repo.get(session_id)
     if session is None:
         raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
-    info = await _attach_card(c, session_id, body.card_id)
+    info = await _attach_card(c, session_id, body.card_id, world_id=session.get("world_id"))
     return {"ok": True, "character": info}
+
+
+@router.get("")
+async def list_sessions(world_id: str | None = None,
+                        c: Container = Depends(container)) -> list[dict]:
+    wid = check_world_id(world_id) if world_id else None
+    return await c.session_repo.list(world_id=wid)
 
 
 @router.get("")

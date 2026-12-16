@@ -20,48 +20,61 @@ def _row_to_meta(row) -> dict[str, Any]:
         "source": row["source"],
         "origin_ref": json.loads(row["origin_ref"]) if row["origin_ref"] else None,
         "tags": json.loads(row["tags"] or "[]"),
+        "world_id": row["world_id"],
         "created_at": row["created_at"],
     }
+
+
+_COLS = ("card_id, name, sha256, file_path, source, origin_ref, tags, world_id, created_at")
 
 
 class SqliteSikRepo(SikRepo):
     async def save_card(self, card_id: str, name: str, sha256: str,
                         file_path: str, source: str = "native",
                         origin_ref: dict | None = None,
-                        tags: list[str] | None = None) -> None:
+                        tags: list[str] | None = None,
+                        world_id: str = "demo") -> None:
         async with db.write_session() as s:
             await s.execute(
                 text(
                     "INSERT INTO sik_card (card_id, name, sha256, file_path, source, "
-                    "origin_ref, tags) VALUES (:cid, :name, :sha, :path, :src, :origin, :tags) "
+                    "origin_ref, tags, world_id) VALUES (:cid, :name, :sha, :path, :src, "
+                    ":origin, :tags, :wid) "
                     "ON CONFLICT(card_id) DO UPDATE SET name=:name, sha256=:sha, "
-                    "file_path=:path, source=:src, origin_ref=:origin, tags=:tags"
+                    "file_path=:path, source=:src, origin_ref=:origin, tags=:tags, "
+                    "world_id=:wid"
                 ),
                 {
                     "cid": card_id, "name": name, "sha": sha256, "path": file_path,
                     "src": source,
                     "origin": json.dumps(origin_ref, ensure_ascii=False) if origin_ref else None,
                     "tags": json.dumps(tags or [], ensure_ascii=False),
+                    "wid": world_id,
                 },
             )
 
     async def get_card_meta(self, card_id: str) -> dict[str, Any] | None:
         async with db.read_session() as s:
             r = await s.execute(
-                text("SELECT card_id, name, sha256, file_path, source, origin_ref, tags, "
-                     "created_at FROM sik_card WHERE card_id = :cid"),
+                text(f"SELECT {_COLS} FROM sik_card WHERE card_id = :cid"),  # noqa: S608
                 {"cid": card_id},
             )
             row = r.mappings().first()
             return _row_to_meta(row) if row else None
 
-    async def list_cards(self, query: str = "", limit: int = 200) -> list[dict[str, Any]]:
-        sql = ("SELECT card_id, name, sha256, file_path, source, origin_ref, tags, created_at "
-               "FROM sik_card")
+    async def list_cards(self, query: str = "", limit: int = 200,
+                         world_id: str | None = None) -> list[dict[str, Any]]:
+        sql = f"SELECT {_COLS} FROM sik_card"  # noqa: S608
+        clauses: list[str] = []
         params: dict[str, Any] = {"limit": max(1, min(limit, 500))}
+        if world_id:
+            clauses.append("world_id = :wid")
+            params["wid"] = world_id
         if query:
-            sql += " WHERE name LIKE :q OR tags LIKE :q"
+            clauses.append("(name LIKE :q OR tags LIKE :q)")
             params["q"] = f"%{query}%"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC LIMIT :limit"
         async with db.read_session() as s:
             r = await s.execute(text(sql), params)
@@ -75,8 +88,7 @@ class SqliteSikRepo(SikRepo):
     async def find_by_fingerprint(self, sha256: str) -> dict[str, Any] | None:
         async with db.read_session() as s:
             r = await s.execute(
-                text("SELECT card_id, name, sha256, file_path, source, origin_ref, tags, "
-                     "created_at FROM sik_card WHERE sha256 = :sha"),
+                text(f"SELECT {_COLS} FROM sik_card WHERE sha256 = :sha"),  # noqa: S608
                 {"sha": sha256},
             )
             row = r.mappings().first()

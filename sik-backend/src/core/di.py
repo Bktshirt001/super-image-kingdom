@@ -54,7 +54,7 @@ class Container:
         self.characters = CharacterService(self.character_repo)
         self.attention = AttentionService(self.characters)
         self.space = SpaceService(self.space_repo)
-        self.sik = SikService(self.sik_repo, self.settings.sik_dir)
+        self.sik = SikService(self.sik_repo, self.settings.worlds_dir)
         self.snapshots = SnapshotService(
             self.snapshot_repo,
             session_repo=self.session_repo,

@@ -41,13 +41,17 @@ class CharacterBrief(BaseModel):
     speech_style: str = "未知"
     relation: str = "未知"
     relation_score: int = 0
+    mood: str = "未知"
+    holdings: list[str] = []
     area_id: str | None = None
     pose_hint: str = ""
 
     def to_card(self) -> str:
+        mood = f"；此刻情绪{self.mood}" if self.mood and self.mood != "未知" else ""
+        holdings = f"；身上带着{'、'.join(self.holdings[:6])}" if self.holdings else ""
         return (
             f"{self.name}（{self.identity}）：性格{self.personality}；"
-            f"说话风格{self.speech_style}；与主角关系{self.relation}"
+            f"说话风格{self.speech_style}；与主角关系{self.relation}{mood}{holdings}"
         )
 
 

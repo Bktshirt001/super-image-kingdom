@@ -167,6 +167,37 @@ async def list_timeline(session_id: str, c: Container = Depends(container)) -> d
     } for n in nodes]}
 
 
+@router.get("/{session_id}/characters")
+async def list_characters(session_id: str, c: Container = Depends(container)) -> dict:
+    """当前角色状态：关系分、情绪、持有物、所在区域（剧情页面板用）。"""
+    session = await c.session_repo.get(session_id)
+    if session is None:
+        raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+    protagonist = session.get("protagonist_id") or ""
+    states = await c.characters.list_states(
+        session_id, session.get("branch_id") or "main", limit=100
+    )
+    items = []
+    for s in states:
+        profile = CharacterService.profile_dict(s)
+        items.append({
+            "char_id": s.char_id,
+            "name": s.name or s.char_id,
+            "identity": profile.get("identity", ""),
+            "tier": s.tier,
+            "relation": profile.get("relation", ""),
+            "relation_score": s.relation_score,
+            "mood": s.mood,
+            "holdings": list(s.holdings),
+            "area_id": s.area_id,
+            "appear_count": s.appear_count,
+            "last_speech_min": s.last_speech_min,
+            "status": s.status,
+            "is_protagonist": s.char_id == protagonist,
+        })
+    return {"ok": True, "items": items, "count": len(items)}
+
+
 @router.get("/{session_id}/events")
 async def list_events(session_id: str, keyword: str = Query(default="", max_length=60),
                       limit: int = Query(default=100, ge=1, le=300),

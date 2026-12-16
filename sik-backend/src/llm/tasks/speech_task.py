@@ -30,6 +30,7 @@ async def run(
         candidates=[{
             "char_id": c.char_id, "name": c.name, "identity": c.identity,
             "speech_style": c.speech_style,
+            "mood": c.mood, "holdings": "、".join(c.holdings[:6]),
         } for c in candidates],
         core=core, scene=scene, hot=ctx_text or "（无）", input=user_input,
     )

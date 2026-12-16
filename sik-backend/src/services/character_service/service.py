@@ -47,6 +47,8 @@ class CharacterService:
             speech_style=short(profile.get("speech_style", "未知"), 30),
             relation=short(profile.get("relation", "陌生"), 30),
             relation_score=state.relation_score,
+            mood=short(state.mood or "未知", 12),
+            holdings=[short(h, 20) for h in (state.holdings or [])[:6]],
             area_id=state.area_id,
         )
 

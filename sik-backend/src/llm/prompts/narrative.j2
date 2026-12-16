@@ -13,7 +13,7 @@
 {% if passive %}
 在场但不说话的角色（只可写他们的动作、神态、目光，禁止给他们写台词）：
 {% for p in passive -%}
-- {{ p.name }}（{{ p.identity }}）
+- {{ p.name }}（{{ p.identity }}）{% if p.mood and p.mood != '未知' %} · 情绪：{{ p.mood }}{% endif %}{% if p.holdings %} · 身上带着：{{ p.holdings }}{% endif %}
 {% endfor %}
 {%- endif %}
 近期发展（只作衔接，不要复述）：

@@ -27,7 +27,10 @@ async def run(
         "narrative.j2",
         core=core, time=story_time.label(), period=story_time.period(),
         scene=scene, hot=ctx_text or "（无）", input=user_input,
-        passive=[{"name": p.name, "identity": p.identity} for p in (passive or [])],
+        passive=[{
+            "name": p.name, "identity": p.identity,
+            "mood": p.mood, "holdings": "、".join(p.holdings[:6]),
+        } for p in (passive or [])],
     )
     content = await complete_json(
         client,

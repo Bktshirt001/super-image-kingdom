@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { sessionApi, type Segment, type TurnMode, type TurnResult } from '../api/endpoints/session'
+import { sessionApi, type CharacterStatus, type Segment, type TurnMode, type TurnResult } from '../api/endpoints/session'
 import type { ApiError } from '../api/http'
 import { buildPlayerSpeech, type PlayerSpeech } from '../utils/playerSpeech'
 
@@ -44,6 +44,10 @@ export const useStoryStore = defineStore('story', () => {
   const suggestions = ref<string[]>([])
   const suggestionsLoading = ref(false)
   let suggestionSeq = 0
+  /** 角色状态面板：关系、情绪、持有物（每轮生成后刷新） */
+  const characters = ref<CharacterStatus[]>([])
+  const charactersLoading = ref(false)
+  let characterSeq = 0
 
   const isEmpty = computed(() => segments.value.length === 0)
 
@@ -60,6 +64,26 @@ export const useStoryStore = defineStore('story', () => {
     suggestionSeq += 1
     suggestions.value = []
     suggestionsLoading.value = false
+    characterSeq += 1
+    characters.value = []
+    charactersLoading.value = false
+  }
+
+  async function loadCharacters() {
+    const sid = sessionId.value
+    if (!sid) return
+    const token = ++characterSeq
+    charactersLoading.value = true
+    try {
+      const res = await sessionApi.characters(sid)
+      if (token === characterSeq && sid === sessionId.value) {
+        characters.value = Array.isArray(res.items) ? res.items : []
+      }
+    } catch {
+      // 角色状态拿不到不影响主线阅读
+    } finally {
+      if (token === characterSeq) charactersLoading.value = false
+    }
   }
 
   async function loadSuggestions() {
@@ -122,6 +146,7 @@ export const useStoryStore = defineStore('story', () => {
     const page = await sessionApi.segments(id, 0)
     merge(page.items.map((s) => ({ seq: s.seq, storyMin: s.story_min, segment: s.segment })))
     void loadSuggestions()
+    void loadCharacters()
   }
 
   async function send(input: string, mode: TurnMode = 'player') {
@@ -146,6 +171,7 @@ export const useStoryStore = defineStore('story', () => {
         })),
       )
       void loadSuggestions()
+      void loadCharacters()
     } catch (e) {
       pending.value = null
       error.value = (e as ApiError).message ?? '生成失败'
@@ -175,6 +201,7 @@ export const useStoryStore = defineStore('story', () => {
         })),
       )
       void loadSuggestions()
+      void loadCharacters()
     } catch (e) {
       error.value = (e as ApiError).message ?? '时间流逝失败'
     } finally {
@@ -186,7 +213,7 @@ export const useStoryStore = defineStore('story', () => {
 
   return {
     sessionId, title, protagonistId, storyLabel, segments, sending, busyKind, error, lastMeta,
-    drafts, pending, suggestions, suggestionsLoading, isEmpty, load, send, tick, reset,
-    applyDraft, clearDrafts, loadSuggestions,
+    drafts, pending, suggestions, suggestionsLoading, characters, charactersLoading, isEmpty,
+    load, send, tick, reset, applyDraft, clearDrafts, loadSuggestions, loadCharacters,
   }
 })

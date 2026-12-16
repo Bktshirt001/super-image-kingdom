@@ -65,6 +65,7 @@ from src.services.narrative_service.tick import (
     pick_tick_areas,
 )
 from src.services.snapshot_service.service import SnapshotService
+from src.services.timeline_service.action_type import infer_action_type
 from src.services.space_service.service import (
     SpaceService,
     default_graph,
@@ -78,6 +79,23 @@ from src.utils.token_counter import estimate_tokens
 
 # 演示阶段的硬保护：自动链最多再生成几轮（与控制服务 MAX_AUTO_CHAIN 对齐，防死循环）
 MAX_ROUNDS = 4
+
+
+def _with_round_context(base: str, segments: list) -> str:
+    """把本轮已生成的片段追加进上下文：自动链的下一轮要看到刚发生的事，且不要重复。"""
+    lines: list[str] = []
+    for seg in segments:
+        if isinstance(seg, NarrativeSegment):
+            lines.append(seg.content)
+        elif isinstance(seg, SpeechSegment):
+            lines.append(f"{seg.name}：{seg.text}")
+    if not lines:
+        return base
+    extra = "\n".join(lines)
+    if len(extra) > 1200:
+        extra = extra[-1200:]
+    block = f"【本回合刚发生（接着往下写，不要重复）】\n{extra}"
+    return f"{base}\n\n{block}" if base else block
 
 
 class NarrativeService:
@@ -127,12 +145,13 @@ class NarrativeService:
 
         # 1) 耗时标注 → 推进时间 → 落节点（整轮唯一一次推进）
         #    玩家没明说时间时，让模型从这句话里读跨度（llm_estimated），失败回落规则默认
+        action_type = infer_action_type(user_input)
         duration = await self._timeline.estimate_duration(
-            user_input, "交谈", story_time=story_time, client=client, scene=scene_text
+            user_input, action_type, story_time=story_time, client=client, scene=scene_text
         )
         new_time = await self._timeline.advance(session_id, duration.duration_min)
         node = await self._timeline.commit_turn(
-            session_id, new_time, duration.duration_min, "交谈", scene or None
+            session_id, new_time, duration.duration_min, action_type, scene or None
         )
 
         # 2) 上下文三件套
@@ -172,6 +191,9 @@ class NarrativeService:
         candidates = None
         decision = None
 
+        loop_ctx = ctx_text
+        loop_recent = list(recent_speeches)
+
         while True:
             candidates = select_candidates(
                 [npc_state_of(s, area_id=positions.get(s.char_id)) for s in npc_states],
@@ -195,10 +217,10 @@ class NarrativeService:
                 speech_partial = lambda items: _emit_draft("speech", items)
 
             narratives, speeches = await asyncio.gather(
-                narrative_task.run(client, ctx_text=ctx_text, core=core,
+                narrative_task.run(client, ctx_text=loop_ctx, core=core,
                                    scene=scene_text, story_time=new_time, user_input=user_input,
                                    passive=passive_briefs, on_partial=narrative_partial),
-                speech_task.run(client, candidates=speaker_briefs, ctx_text=ctx_text,
+                speech_task.run(client, candidates=speaker_briefs, ctx_text=loop_ctx,
                                 core=core, scene=scene_text, user_input=user_input,
                                 on_partial=speech_partial),
             )
@@ -216,7 +238,7 @@ class NarrativeService:
             decision = decide(
                 round_state,
                 mode=round_state.mode,
-                loop=detect_loop(speech_texts(segments), recent_speeches),
+                loop=detect_loop(speech_texts(segments), loop_recent),
             )
             if decision.signal != "continue":
                 break
@@ -224,6 +246,9 @@ class NarrativeService:
                 decision = decision.model_copy(update={"signal": "stop",
                                                        "reason": "max_rounds"})
                 break
+            # 自动链：下一轮要看到这一轮刚发生的事，并把它当成最近的对话来查重
+            loop_ctx = _with_round_context(loop_ctx, segments)
+            loop_recent = [*loop_recent, *speech_texts(segments)][-3:]
             round_state = round_state.model_copy(
                 update={"chain_count": round_state.chain_count + 1}
             )
@@ -315,6 +340,7 @@ class NarrativeService:
             "duration_min": duration.duration_min,
             "duration_source": duration.source,
             "duration_note": duration.note,
+            "action_type": action_type,
             "segments": [s.model_dump() for s in collected],
             "total_duration": total_duration(collected),
             "dropped": dropped,

@@ -50,6 +50,8 @@ async def run(
                 "name": b.name,
                 "identity": b.identity,
                 "speech_style": b.speech_style,
+                "mood": b.mood,
+                "holdings": "、".join(b.holdings[:6]),
             }
             for b in briefs
         ],

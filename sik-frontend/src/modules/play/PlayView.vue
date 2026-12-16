@@ -16,6 +16,34 @@ const composer = ref<HTMLTextAreaElement | null>(null)
 const loadError = ref('')
 const mode = ref<'player' | 'auto'>('player')
 const tickMinutes = ref(120)
+const showCast = ref(false)
+
+const RELATION_LABEL: Record<number, string> = {
+  [-2]: '敌视',
+  [-1]: '戒备',
+  0: '陌生',
+  1: '友善',
+  2: '信赖',
+}
+
+function relationLabel(score: number) {
+  return RELATION_LABEL[score] ?? '陌生'
+}
+
+/** 本轮角色成长变化（关系 / 情绪 / 持有物） */
+const growthLine = computed(() => {
+  const items = store.lastMeta?.growth ?? []
+  if (!items.length) return ''
+  const parts: string[] = []
+  for (const g of items) {
+    const bits: string[] = []
+    if (g.relation_delta) bits.push(`关系${g.relation_delta > 0 ? '+' : ''}${g.relation_delta}`)
+    if (g.mood) bits.push(`情绪 ${g.mood}`)
+    if (g.holdings?.length) bits.push(`带着 ${g.holdings.join('、')}`)
+    if (bits.length) parts.push(`${g.name}：${bits.join('，')}`)
+  }
+  return parts.length ? `角色变化 · ${parts.join(' ｜ ')}` : ''
+})
 
 const SOURCE_LABEL: Record<string, string> = {
   player_declared: '按你说的时长',
@@ -261,6 +289,14 @@ async function useSuggestion(text: string) {
       >
         记忆
       </button>
+      <button
+        class="timeline-link"
+        :class="{ on: showCast }"
+        :disabled="!store.sessionId"
+        @click="showCast = !showCast"
+      >
+        人物
+      </button>
       <span class="mode-switch" title="玩家主导：只推进一轮；自动推进：NPC 会自己接话直到停下">
         <button :class="{ on: mode === 'player' }" @click="mode = 'player'">我主导</button>
         <button :class="{ on: mode === 'auto' }" @click="mode = 'auto'">自动</button>
@@ -307,7 +343,33 @@ async function useSuggestion(text: string) {
         {{ store.busyKind === 'tick' ? '时间在流逝……' : '正在构思……' }}
       </p>
       <p v-if="store.error" class="error">{{ store.error }}</p>
+      <p v-if="growthLine && !busy && !store.error" class="growth-note">{{ growthLine }}</p>
     </main>
+
+    <aside v-if="showCast" class="cast">
+      <div class="cast-head">
+        <span>人物</span>
+        <button class="cast-close" @click="showCast = false">关闭</button>
+      </div>
+      <p v-if="!store.characters.length" class="cast-empty">这个会话里还没有角色。</p>
+      <div v-for="c in store.characters" :key="c.char_id" class="cast-card">
+        <div class="cast-name">
+          <span class="cast-avatar">{{ (c.name || '?').slice(0, 1) }}</span>
+          <span class="cast-name-text">{{ c.name }}</span>
+          <span v-if="c.is_protagonist" class="cast-badge">主角</span>
+        </div>
+        <p v-if="c.identity" class="cast-identity">{{ c.identity }}</p>
+        <div class="cast-tags">
+          <span class="cast-tag">
+            {{ relationLabel(c.relation_score) }} {{ c.relation_score > 0 ? '+' : '' }}{{ c.relation_score }}
+          </span>
+          <span class="cast-tag">情绪 {{ c.mood || '未知' }}</span>
+          <span v-if="c.holdings.length" class="cast-tag cast-tag-wide">
+            带着 {{ c.holdings.join('、') }}
+          </span>
+        </div>
+      </div>
+    </aside>
 
     <footer class="composer">
       <div v-if="store.suggestions.length && !busy" class="suggest-row">
@@ -356,6 +418,7 @@ async function useSuggestion(text: string) {
 
 <style scoped>
 .layout {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -392,6 +455,118 @@ async function useSuggestion(text: string) {
 .timeline-link:hover {
   color: var(--accent);
   border-color: var(--accent-line);
+}
+.timeline-link.on {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.cast {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 280px;
+  padding: 14px 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface-1);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 30px rgba(0, 0, 0, 0.35);
+  z-index: 6;
+}
+.cast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-dim);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+.cast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.cast-close:hover {
+  color: var(--accent);
+}
+.cast-empty {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.cast-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.cast-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 13px;
+}
+.cast-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+  font-size: 12px;
+}
+.cast-badge {
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10px;
+}
+.cast-identity {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cast-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cast-tag {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.cast-tag-wide {
+  flex-basis: 100%;
+}
+.growth-note {
+  align-self: center;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: center;
 }
 .mode-switch {
   display: inline-flex;

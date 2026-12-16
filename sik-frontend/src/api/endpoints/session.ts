@@ -115,6 +115,22 @@ export interface SessionEvent {
   offscreen: boolean
 }
 
+export interface CharacterStatus {
+  char_id: string
+  name: string
+  identity: string
+  tier: string
+  relation: string
+  relation_score: number
+  mood: string
+  holdings: string[]
+  area_id: string | null
+  appear_count: number
+  last_speech_min: number | null
+  status: string
+  is_protagonist: boolean
+}
+
 export const sessionApi = {
   create: (payload: {
     title?: string
@@ -146,4 +162,8 @@ export const sessionApi = {
     ),
   suggestions: (id: string, scene?: string) =>
     http.post<never, { ok: boolean; items: string[] }>(`/sessions/${id}/suggestions`, { scene }),
+  characters: (id: string) =>
+    http.get<never, { ok: boolean; items: CharacterStatus[]; count: number }>(
+      `/sessions/${id}/characters`,
+    ),
 }

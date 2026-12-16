@@ -6,10 +6,11 @@
 2. 每句 10-60 字，口语化，符合该角色身份与说话风格。
 3. 一次最多 2 个角色说话，同一角色最多 1 句。
 4. action 是说话时的动作提示，可留空。
+5. 若给了「此刻情绪」「身上带着」，台词可以自然呼应（比如情绪影响语气、手里拿着东西），不要生硬复述。
 
 在场角色（只能用这些 char_id）：
 {% for c in candidates -%}
-- char_id={{ c.char_id }} name={{ c.name }} identity={{ c.identity }} style={{ c.speech_style }}
+- char_id={{ c.char_id }} name={{ c.name }} identity={{ c.identity }} style={{ c.speech_style }}{% if c.mood and c.mood != '未知' %} 此刻情绪={{ c.mood }}{% endif %}{% if c.holdings %} 身上带着={{ c.holdings }}{% endif %}
 {% endfor %}
 世界基调：{{ core }}
 场景：{{ scene }}

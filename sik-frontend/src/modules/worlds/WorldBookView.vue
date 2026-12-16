@@ -6,6 +6,7 @@ import {
   type WorldEntry,
   type WorldRow,
 } from '../../api/endpoints/world'
+import { sikApi, type SikCardMeta } from '../../api/endpoints/sik'
 import type { ApiError } from '../../api/http'
 
 const worlds = ref<WorldRow[]>([])
@@ -24,6 +25,13 @@ const showCreate = ref(false)
 const newId = ref('')
 const newName = ref('')
 const creating = ref(false)
+const showConfig = ref(false)
+const cfgName = ref('')
+const cfgScene = ref('')
+const cfgStyle = ref('')
+const cfgCards = ref<string[]>([])
+const worldCards = ref<SikCardMeta[]>([])
+const configSaving = ref(false)
 
 const active = computed(() => worlds.value.find((w) => w.world_id === activeId.value) ?? null)
 
@@ -75,6 +83,10 @@ async function loadEntries() {
   try {
     const res = await worldApi.get(activeId.value)
     entries.value = res.entries
+    cfgName.value = res.name || ''
+    cfgScene.value = res.default_scene || ''
+    cfgStyle.value = res.style || ''
+    cfgCards.value = [...(res.demo_cards || [])]
   } catch (e) {
     error.value = (e as ApiError).message ?? '读取条目失败'
   } finally {
@@ -111,7 +123,53 @@ function selectWorld(id: string) {
   if (loadingEntries.value) return
   activeId.value = id
   notice.value = ''
+  showConfig.value = false
   void loadEntries()
+}
+
+async function loadWorldCards() {
+  if (!activeId.value) {
+    worldCards.value = []
+    return
+  }
+  try {
+    const res = await sikApi.list('', activeId.value)
+    worldCards.value = res.items
+  } catch {
+    worldCards.value = []
+  }
+}
+
+function toggleConfig() {
+  showConfig.value = !showConfig.value
+  if (showConfig.value) void loadWorldCards()
+}
+
+function toggleDemoCard(cardId: string) {
+  const idx = cfgCards.value.indexOf(cardId)
+  if (idx >= 0) cfgCards.value.splice(idx, 1)
+  else if (cfgCards.value.length < 12) cfgCards.value.push(cardId)
+}
+
+async function saveConfig() {
+  if (!activeId.value || configSaving.value) return
+  configSaving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await worldApi.update(activeId.value, {
+      name: cfgName.value.trim(),
+      default_scene: cfgScene.value.trim(),
+      style: cfgStyle.value.trim(),
+      demo_cards: [...cfgCards.value],
+    })
+    notice.value = `已保存世界「${res.world.name || activeId.value}」的配置`
+    await loadWorlds(activeId.value)
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '保存世界配置失败'
+  } finally {
+    configSaving.value = false
+  }
 }
 
 function pickFile() {
@@ -230,6 +288,9 @@ onMounted(() => {
             <span v-if="active" class="wid">{{ active.world_id }}</span>
           </div>
           <div class="book-actions">
+            <button class="btn btn-ghost" :disabled="!activeId" @click="toggleConfig">
+              {{ showConfig ? '收起配置' : '世界配置' }}
+            </button>
             <label class="overwrite" title="同名 md 文件存在时是否覆盖">
               <input v-model="overwrite" type="checkbox" />
               覆盖同名文件
@@ -247,6 +308,54 @@ onMounted(() => {
             </button>
           </div>
         </div>
+
+        <section v-if="showConfig" class="config-box">
+          <div class="config-grid">
+            <label class="field">
+              <span>显示名</span>
+              <input v-model="cfgName" class="input" placeholder="世界显示名" maxlength="60" />
+            </label>
+            <label class="field">
+              <span>默认场景</span>
+              <input
+                v-model="cfgScene"
+                class="input"
+                placeholder="玩家不填场景时使用，例如 霜灯镇 · 三灯酒馆大堂"
+                maxlength="120"
+              />
+            </label>
+            <label class="field">
+              <span>世界体裁 / 基调</span>
+              <input v-model="cfgStyle" class="input" placeholder="例如 西幻 · 雪谷 · 低魔" maxlength="60" />
+            </label>
+          </div>
+          <div class="cfg-cards">
+            <span class="cfg-label">
+              演示卡（新建会话勾「演示」时自动挂上的角色卡，已选 {{ cfgCards.length }} / 12）
+            </span>
+            <div class="cfg-card-list">
+              <label
+                v-for="card in worldCards"
+                :key="card.card_id"
+                class="cfg-card"
+                :class="{ picked: cfgCards.includes(card.card_id) }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="cfgCards.includes(card.card_id)"
+                  @change="toggleDemoCard(card.card_id)"
+                />
+                <span>{{ card.name }}</span>
+              </label>
+              <p v-if="!worldCards.length" class="cfg-empty">这个世界还没有角色卡。</p>
+            </div>
+          </div>
+          <div class="cfg-actions">
+            <button class="btn btn-primary" :disabled="configSaving" @click="saveConfig">
+              {{ configSaving ? '保存中…' : '保存配置' }}
+            </button>
+          </div>
+        </section>
 
         <p v-if="error" class="err">{{ error }}</p>
         <p v-if="notice" class="ok">{{ notice }}</p>
@@ -458,6 +567,69 @@ onMounted(() => {
 
 .hidden-file {
   display: none;
+}
+
+.config-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.cfg-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cfg-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.cfg-card-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cfg-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.cfg-card.picked {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cfg-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.cfg-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .empty {

@@ -275,7 +275,7 @@ class WorldService:
             "## 主要地点\n"
             "（写下地点的名字与氛围；`##` 标题会被切成一则世界书条目。）\n"
         )
-        (path / STARTER_MD_NAME).write_text(starter, encoding="utf-8")
+        (path / STARTER_MD_NAME).write_text(starter, encoding="utf-8", newline="\n")
         # 世界配置：换游戏 / 换场景只改这个文件（或走 POST /api/worlds）
         config = {
             "name": title,
@@ -284,7 +284,8 @@ class WorldService:
             "demo_cards": [],
         }
         (path / WORLD_CONFIG_NAME).write_text(
-            json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8", newline="\n",
         )
         self._cache.pop(str(path), None)
         self._config_cache.pop(str(path), None)
@@ -317,7 +318,8 @@ class WorldService:
                     cleaned.append(text)
             config["demo_cards"] = cleaned[:12]
         (path / WORLD_CONFIG_NAME).write_text(
-            json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8", newline="\n",
         )
         self._config_cache.pop(str(path), None)
         row = self._describe_world(path)
@@ -333,7 +335,7 @@ class WorldService:
         if target.exists() and not overwrite:
             raise AppError(E_BAD_REQUEST,
                            f"同名条目文件已存在：{name}（勾选覆盖后可重新导入）")
-        target.write_text(raw, encoding="utf-8")
+        target.write_text(raw, encoding="utf-8", newline="\n")
         self._cache.pop(str(path), None)
         entries = parse_markdown(raw, name)
         return {"world_id": wid, "file": name, "entry_count": len(entries)}

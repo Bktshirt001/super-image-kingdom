@@ -1,4 +1,4 @@
-"""事件记忆仓储（演示最小集）：存取 + 关键词召回，向量检索留到二期。"""
+"""事件记忆仓储：存取 + 关键词召回（FTS5 trigram 优先，缺失或词太短时回落 LIKE）。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,13 @@ from sqlalchemy import text
 
 from src.core import db
 from src.core.schemas.memory import EventMemory
+
+FTS_MIN_CHARS = 3
+
+
+def _fts_query(keyword: str) -> str:
+    """把关键词包成 FTS5 短语并转义引号（trigram 分词要求关键词至少 3 个字符）。"""
+    return '"' + keyword.replace('"', '""') + '"'
 
 
 class SqliteEventRepo:
@@ -84,10 +91,39 @@ class SqliteEventRepo:
 
     async def search(self, session_id: str, keyword: str, branch_id: str = "main",
                      limit: int = 10) -> list[EventMemory]:
-        """演示阶段用 LIKE 兜底召回；FTS5/向量检索走 RetrieverBase 二期接入。"""
+        """关键词召回：FTS5(trigram) 命中优先；短词或没有 FTS 表时回落 LIKE。"""
         kw = (keyword or "").strip()
         if not kw:
             return []
+        if len(kw) >= FTS_MIN_CHARS:
+            rows = await self._search_fts(session_id, kw, branch_id, limit)
+            if rows is not None:
+                return rows
+        return await self._search_like(session_id, kw, branch_id, limit)
+
+    async def _search_fts(self, session_id: str, kw: str, branch_id: str,
+                          limit: int) -> list[EventMemory] | None:
+        """FTS5 路径；表/分词器不可用时返回 None，由调用方回落 LIKE。"""
+        try:
+            async with db.read_session() as s:
+                r = await s.execute(
+                    text(
+                        "SELECT e.event_id, e.session_id, e.branch_id, e.time_mark, e.participants, "
+                        "e.summary, e.importance, e.tags, e.memory_level, e.last_triggered_min, "
+                        "e.trigger_count, e.status "
+                        "FROM event_memory e JOIN event_fts ON event_fts.rowid = e.rowid "
+                        "WHERE event_fts MATCH :q AND e.session_id = :sid AND e.branch_id = :bid "
+                        "AND e.status != 'cold' "
+                        "ORDER BY e.importance DESC, e.time_mark DESC LIMIT :n"
+                    ),
+                    {"q": _fts_query(kw), "sid": session_id, "bid": branch_id, "n": limit},
+                )
+                return [_row_to_event(dict(x)) for x in r.mappings()]
+        except Exception:
+            return None
+
+    async def _search_like(self, session_id: str, kw: str, branch_id: str,
+                           limit: int) -> list[EventMemory]:
         async with db.read_session() as s:
             r = await s.execute(
                 text(

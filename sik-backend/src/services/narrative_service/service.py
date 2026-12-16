@@ -44,6 +44,7 @@ from src.core.schemas.segment import NarrativeSegment, SpeechSegment, StoredSegm
 from src.llm.factory import LLMFactory
 from src.llm.tasks import (
     character_update_task,
+    entity_match_task,
     entity_scan_task,
     narrative_task,
     speech_task,
@@ -749,6 +750,27 @@ class NarrativeService:
             return []
         if not mentions:
             return []
+        if states:
+            known_profiles: list[dict] = []
+            for state in states[:20]:
+                profile = CharacterService.profile_dict(state)
+                known_profiles.append({
+                    "name": state.name or state.char_id,
+                    "identity": profile.get("identity", ""),
+                    "appearance": profile.get("appearance", ""),
+                    "personality": profile.get("personality", ""),
+                })
+            try:
+                existing_names = await entity_match_task.run(
+                    client, mentions=mentions, known=known_profiles
+                )
+            except Exception:
+                existing_names = []
+            if existing_names:
+                skip = set(existing_names)
+                mentions = [m for m in mentions if m.name not in skip]
+                if not mentions:
+                    return []
         try:
             created = await self._characters.create_new_mentions(
                 session_id, mentions, branch_id=branch_id,

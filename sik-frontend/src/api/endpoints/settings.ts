@@ -33,6 +33,7 @@ export interface EngineInfo {
   queue_backend: string
   data_dir: string
   db_path: string
+  embedding_model?: string
 }
 
 export const settingsApi = {

@@ -197,7 +197,7 @@ class NarrativeService:
             )
             ctx_text = f"{ctx_text}\n\n{block}" if ctx_text else block
         events_text = await self._memory.events_text(
-            session_id, branch_id, keyword=user_input
+            session_id, branch_id, keyword=user_input, client=client
         )
         if events_text:
             ctx_text = f"{ctx_text}\n\n【相关往事】\n{events_text}" if ctx_text else \
@@ -471,7 +471,9 @@ class NarrativeService:
 
         # 2) 上下文：热窗口 + 往事 + 世界观核心
         ctx_text = await self._memory.hot_text(session_id, branch_id)
-        events_text = await self._memory.events_text(session_id, branch_id, keyword="")
+        events_text = await self._memory.events_text(
+            session_id, branch_id, keyword="", client=client
+        )
         if events_text:
             ctx_text = (
                 f"{ctx_text}\n\n【相关往事】\n{events_text}"

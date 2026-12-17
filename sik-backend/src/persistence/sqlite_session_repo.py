@@ -58,6 +58,7 @@ class SqliteSessionRepo:
                 "DELETE FROM character_state WHERE session_id = :sid",
                 "DELETE FROM character_area WHERE session_id = :sid",
                 "DELETE FROM world_derived WHERE session_id = :sid",
+                "DELETE FROM embedding_cache WHERE session_id = :sid",
                 "DELETE FROM node_snapshot WHERE node_id IN "
                 "(SELECT node_id FROM timeline_node WHERE session_id = :sid)",
                 "DELETE FROM timeline_node WHERE session_id = :sid",

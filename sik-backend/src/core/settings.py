@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     turn_token_budget: int = 1200
     db_backup_on_migrate: bool = True
 
+    # 向量检索（embedding）：默认关闭；设置 SIK_EMBEDDING_MODEL 后启用
+    # 未设置 base_url / api_key 时复用聊天模型的 base_url 与 api_key（OpenAI 兼容 /embeddings）
+    sik_embedding_model: str = ""
+    sik_embedding_base_url: str | None = None
+    sik_embedding_api_key: str | None = None
+
     # 元信息
     app_version: str = "0.1.0"
     schema_version: int = 1

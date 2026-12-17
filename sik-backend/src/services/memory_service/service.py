@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from src.core.schemas.memory import AgingResult, EventMemory
 from src.core.schemas.segment import StoredSegment
+from src.llm import embedding as llm_embedding
 from src.persistence.sqlite_event_repo import SqliteEventRepo
 from src.persistence.sqlite_memory_repo import SqliteMemoryRepo
 from src.services.memory_service.aging import (
@@ -17,6 +18,7 @@ from src.services.memory_service.aging import (
     age_action,
     should_hard_reset,
 )
+from src.services.memory_service.semantic import SEMANTIC_MIN_SCORE, rank_semantic
 from src.utils.token_counter import estimate_tokens, fit_within
 
 # 单轮上下文预算（与 settings.turn_token_budget 对齐，演示阶段固定 1200）
@@ -25,13 +27,18 @@ EVENT_TOKEN_BUDGET = 300
 EVENT_INJECT_MAX = 6
 # 每次对话最多「听说」几条不在场事件（不重复回灌）
 RUMOR_MAX = 2
+# 语义召回：一次最多看多少条事件、缓存类型名
+SEMANTIC_KIND = "event_summary"
+SEMANTIC_CANDIDATES = 60
 
 
 class MemoryService:
     def __init__(self, repo: SqliteMemoryRepo,
-                 events: SqliteEventRepo | None = None) -> None:
+                 events: SqliteEventRepo | None = None,
+                 embeddings=None) -> None:
         self._repo = repo
         self._events = events
+        self._embeddings = embeddings
 
     # ---------------------------------------------------------------- 热窗口
     async def append_turn_segments(self, session_id: str, branch_id: str,
@@ -82,14 +89,25 @@ class MemoryService:
         return await self._events.upsert(event)
 
     async def events_text(self, session_id: str, branch_id: str = "main",
-                          keyword: str = "", limit: int = EVENT_INJECT_MAX) -> str:
-        """召回相关往事（关键词命中优先，不够再用最近的补），压成「- 摘要」列表。"""
+                          keyword: str = "", limit: int = EVENT_INJECT_MAX,
+                          client=None) -> str:
+        """召回相关往事：FTS5 关键词命中 + embedding 语义命中，不够再用最近的补。
+
+        client 缺失、embedding 未配置或调用失败时静默回落关键词/最近路径。
+        """
         if self._events is None:
             return ""
         picked: list[EventMemory] = []
         seen: set[str] = set()
         if keyword:
             for e in await self._events.search(session_id, keyword, branch_id, limit=limit):
+                picked.append(e)
+                seen.add(e.event_id)
+            for e in await self.semantic_events(
+                session_id, branch_id, keyword, client, limit=limit
+            ):
+                if e.event_id in seen:
+                    continue
                 picked.append(e)
                 seen.add(e.event_id)
         if len(picked) < limit:
@@ -103,6 +121,53 @@ class MemoryService:
             return ""
         lines = [f"- {e.summary}" for e in picked[:limit]]
         return fit_within("\n".join(lines), EVENT_TOKEN_BUDGET)
+
+    async def semantic_events(self, session_id: str, branch_id: str, query: str,
+                              client, *, limit: int = EVENT_INJECT_MAX) -> list[EventMemory]:
+        """embedding 语义召回：查缓存、补算缺失向量，余弦相似度排序；失败返回 []。"""
+        if self._events is None or self._embeddings is None or client is None:
+            return []
+        q = (query or "").strip()
+        if not q or llm_embedding.resolve_endpoint(client) is None:
+            return []
+        candidates = [
+            e for e in await self._events.recent(
+                session_id, branch_id, limit=SEMANTIC_CANDIDATES)
+            if (e.summary or "").strip()
+        ]
+        if not candidates:
+            return []
+        model = llm_embedding.embedding_model()
+        hashes = {
+            e.event_id: llm_embedding.content_hash(e.summary) for e in candidates
+        }
+        cached = await self._embeddings.get_many(
+            session_id, branch_id, SEMANTIC_KIND, hashes, model=model
+        )
+        missing = [e for e in candidates if e.event_id not in cached]
+        if missing:
+            vectors = await llm_embedding.embed_texts(
+                [e.summary for e in missing], client=client
+            )
+            if vectors is None or len(vectors) != len(missing):
+                return []
+            fresh = {e.event_id: vec for e, vec in zip(missing, vectors)}
+            try:
+                await self._embeddings.save_many(
+                    session_id, branch_id, SEMANTIC_KIND, fresh, hashes, model=model
+                )
+            except Exception:  # noqa: BLE001 - 缓存写失败不影响本次召回
+                pass
+            cached.update(fresh)
+        qvecs = await llm_embedding.embed_texts([q], client=client)
+        if not qvecs:
+            return []
+        ranked = rank_semantic(
+            [(e.event_id, cached[e.event_id]) for e in candidates if e.event_id in cached],
+            qvecs[0], limit=limit, min_score=SEMANTIC_MIN_SCORE,
+        )
+        by_id = {e.event_id: e for e in candidates}
+        return [by_id[key] for key, _ in ranked if key in by_id]
 
     async def take_rumors(self, session_id: str, branch_id: str = "main",
                           *, now_min: int = 0, limit: int = RUMOR_MAX) -> list[EventMemory]:

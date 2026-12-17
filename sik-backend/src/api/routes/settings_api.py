@@ -80,4 +80,5 @@ async def get_engine(c: Container = Depends(container)) -> dict:
         "queue_backend": s.task_queue_backend,
         "data_dir": str(s.data_dir),
         "db_path": str(s.db_file),
+        "embedding_model": (getattr(s, "sik_embedding_model", "") or "").strip(),
     }

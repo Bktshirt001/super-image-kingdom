@@ -185,6 +185,8 @@ async function test() {
         <dd>{{ engine.hot_window_min }} 剧情分钟</dd>
         <dt>单轮预算</dt>
         <dd>{{ engine.turn_token_budget }} tokens</dd>
+        <dt>语义检索</dt>
+        <dd>{{ engine.embedding_model ? `embedding · ${engine.embedding_model}` : '未启用（设置 SIK_EMBEDDING_MODEL 后开启）' }}</dd>
         <dt>数据目录</dt>
         <dd class="mono">{{ engine.data_dir }}</dd>
         <dt>数据库</dt>

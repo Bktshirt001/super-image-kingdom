@@ -83,10 +83,11 @@ def test_group_states_by_area_defaults_to_graph_default() -> None:
 def test_pick_tick_areas_prefers_player_then_busiest() -> None:
     g = _graph()
     groups = {"kitchen": [_state("a"), _state("b")], "cellar": [_state("c")]}
-    assert pick_tick_areas(g, groups, "main_hall") == ["main_hall", "kitchen"]
+    assert pick_tick_areas(g, groups, "main_hall") == ["main_hall", "kitchen", "cellar"]
     assert pick_tick_areas(g, groups, "kitchen") == ["kitchen", "cellar"]
     assert pick_tick_areas(g, {}, None) == ["main_hall"]
     assert pick_tick_areas(g, {}, "main_hall") == ["main_hall"]
+    assert pick_tick_areas(g, groups, "main_hall", max_areas=2) == ["main_hall", "kitchen"]
     assert pick_tick_areas(g, groups, "main_hall", max_areas=1) == ["main_hall"]
 
 

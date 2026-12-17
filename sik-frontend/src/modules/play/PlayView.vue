@@ -4,7 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import NarrativeBlock from '../../components/NarrativeBlock.vue'
 import SpeechBubble from '../../components/SpeechBubble.vue'
 import type { Segment } from '../../api/endpoints/session'
-import { useStoryStore } from '../../stores/story'
+import { useStoryStore, type DraftPayload } from '../../stores/story'
+import { connectSessionSocket } from '../../composables/useSessionSocket'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,6 +18,20 @@ const loadError = ref('')
 const mode = ref<'player' | 'auto'>('player')
 const tickMinutes = ref(120)
 const showCast = ref(false)
+/** 每轮玩家发言后，自动让世界流逝一段（记在本地） */
+const autoTick = ref(false)
+try {
+  autoTick.value = window.localStorage.getItem('sik.autoTick') === '1'
+} catch {
+  // 隐私模式等拿不到 localStorage 时保持默认关闭
+}
+watch(autoTick, (on) => {
+  try {
+    window.localStorage.setItem('sik.autoTick', on ? '1' : '0')
+  } catch {
+    // 忽略
+  }
+})
 
 const RELATION_LABEL: Record<number, string> = {
   [-2]: '敌视',
@@ -59,6 +74,17 @@ const tickHint = computed(() => {
   if (!meta) return ''
   const label = SOURCE_LABEL[meta.duration_source] ?? meta.duration_source
   return meta.duration_note ? `${label}：${meta.duration_note}` : label
+})
+
+/** 自动模式下，提醒玩家 NPC 会连续接话、下一轮带本轮上下文 */
+const autoHint = computed(() => {
+  if (mode.value !== 'auto') return ''
+  const meta = store.lastMeta
+  const bits: string[] = []
+  if (meta?.chain_count) bits.push(`上一轮接了 ${meta.chain_count} 轮`)
+  if (meta?.hit_hard_limit) bits.push('已达单轮上限')
+  const tail = bits.length ? `（${bits.join('，')}）` : ''
+  return `自动模式：NPC 会连续接话直到停下，下一轮会带上这一轮的剧情作为上下文${tail}`
 })
 
 /** 跳过一段时间之后，告诉玩家「听见了什么、错过了什么」 */
@@ -204,6 +230,18 @@ const displayRows = computed<Row[]>(() => {
   return out
 })
 
+let disposeSocket: (() => void) | null = null
+
+/** 后端通过 WebSocket 推送的实时草稿 / 开始 / 错误事件 */
+function onSocketEvent(event: Record<string, unknown>) {
+  if (event.type === 'draft') {
+    store.applyDraft(event as DraftPayload)
+    void scrollToBottom()
+  } else if (event.type === 'turn_start' || event.type === 'error') {
+    store.clearDrafts()
+  }
+}
+
 onMounted(async () => {
   const id = String(route.params.id ?? '')
   if (!id) {
@@ -212,6 +250,7 @@ onMounted(async () => {
   }
   try {
     await store.load(id)
+    disposeSocket = connectSessionSocket(id, onSocketEvent)
     await scrollToBottom()
   } catch {
     loadError.value = '会话不存在或已删除'
@@ -219,6 +258,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposeSocket?.()
+  disposeSocket = null
   stopRevealTimer()
   store.clearDrafts()
 })
@@ -238,20 +279,32 @@ function maxSeq() {
   return store.segments.reduce((m, s) => Math.max(m, s.seq), 0)
 }
 
+/** 跑一轮（send 或 tick）；如果这轮从 WS 收到过实时草稿，就不再走逐字回放 */
+async function runRound(kind: 'chat' | 'tick', input = '') {
+  const prevMax = maxSeq()
+  const draftsBefore = store.draftsSeen
+  if (kind === 'chat') await store.send(input, mode.value)
+  else await store.tick(tickMinutes.value)
+  if (store.draftsSeen === draftsBefore && !store.error) startReveal(prevMax)
+}
+
 async function submit() {
   const text = draft.value
   if (!text.trim() || busy.value) return
   draft.value = ''
-  const prevMax = maxSeq()
-  await store.send(text, mode.value)
-  startReveal(prevMax)
+  await runRound('chat', text)
+  if (autoTick.value && !store.error && !busy.value) {
+    await runRound('tick')
+  }
 }
 
 async function skipTime() {
   if (busy.value) return
-  const prevMax = maxSeq()
-  await store.tick(tickMinutes.value)
-  startReveal(prevMax)
+  await runRound('tick')
+}
+
+async function stopGeneration() {
+  await store.cancel()
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -339,7 +392,24 @@ async function useSuggestion(text: string) {
         :self="true"
       />
 
-      <p v-if="store.sending" class="thinking">
+      <div v-for="block in store.drafts" :key="block.key" class="draft">
+        <p v-if="block.kind === 'tick' && block.area" class="draft-area">{{ block.area }}</p>
+        <template v-for="(item, i) in block.items" :key="i">
+          <SpeechBubble
+            v-if="item.type === 'speech' && String(item.text ?? '').trim()"
+            :name="String(item.name ?? '')"
+            :text="String(item.text ?? '')"
+            :action="(item.action as string | null) ?? null"
+            :self="false"
+          />
+          <NarrativeBlock
+            v-else-if="String(item.content ?? '').trim()"
+            :content="String(item.content ?? '')"
+          />
+        </template>
+      </div>
+
+      <p v-if="store.sending && !store.drafts.length" class="thinking">
         {{ store.busyKind === 'tick' ? '时间在流逝……' : '正在构思……' }}
       </p>
       <p v-if="store.error" class="error">{{ store.error }}</p>
@@ -372,6 +442,7 @@ async function useSuggestion(text: string) {
     </aside>
 
     <footer class="composer">
+      <p v-if="autoHint" class="auto-hint">{{ autoHint }}</p>
       <div v-if="store.suggestions.length && !busy" class="suggest-row">
         <span class="suggest-label" title="点一下填进输入框，可以改完再发">接下来可以</span>
         <button
@@ -397,6 +468,10 @@ async function useSuggestion(text: string) {
           <option :value="720">12 小时</option>
         </select>
         <button class="time-btn" :disabled="busy" @click="skipTime">让时间流逝</button>
+        <label class="auto-tick" title="每轮对话结束后自动让时间流逝一段（用左边的时长），一次最多演算 4 个区域">
+          <input v-model="autoTick" type="checkbox" :disabled="busy" />
+          每轮后自动流逝
+        </label>
         <span v-if="tickSummary" class="time-note">{{ tickSummary }}</span>
       </div>
       <div class="input-row">
@@ -408,6 +483,7 @@ async function useSuggestion(text: string) {
           :disabled="busy"
           @keydown="onKeydown"
         />
+        <button v-if="store.sending" class="stop" @click="stopGeneration">停止</button>
         <button class="send" :disabled="busy || !draft.trim()" @click="submit">
           {{ store.sending ? '生成中' : revealing ? '回放中' : '发送' }}
         </button>
@@ -633,7 +709,34 @@ async function useSuggestion(text: string) {
   animation: breath 1.4s ease-in-out infinite;
 }
 .draft {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   opacity: 0.78;
+}
+.draft-area {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+.auto-hint {
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.auto-tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-faint);
+  cursor: pointer;
+  white-space: nowrap;
 }
 .time-mark {
   align-self: center;
@@ -775,5 +878,19 @@ textarea:focus {
 .send:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.stop {
+  align-self: flex-end;
+  padding: 9px 16px;
+  background: transparent;
+  border: 1px solid var(--danger);
+  border-radius: var(--r-sm);
+  color: var(--danger);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.stop:hover {
+  background: rgba(229, 98, 98, 0.12);
 }
 </style>

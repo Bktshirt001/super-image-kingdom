@@ -189,6 +189,8 @@ export const sessionApi = {
     http.post<never, TurnResult>(`/sessions/${id}/turn`, { input, scene, mode }),
   tick: (id: string, minutes?: number, scene?: string) =>
     http.post<never, TurnResult>(`/sessions/${id}/tick`, { minutes, scene }),
+  cancel: (id: string) =>
+    http.post<never, { ok: boolean; cancelled: boolean }>(`/sessions/${id}/cancel`, {}),
   segments: (id: string, sinceSeq = 0) =>
     http.get<never, { items: StoredSegment[]; story_time: StoryTime }>(
       `/sessions/${id}/segments`,

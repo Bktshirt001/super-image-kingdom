@@ -38,6 +38,8 @@ export const useStoryStore = defineStore('story', () => {
   const error = ref('')
   const lastMeta = ref<TurnResult | null>(null)
   const drafts = ref<DraftBlock[]>([])
+  /** 本轮是否收到过 WS 草稿（收到就说明页面能实时看到生成，不用再回放一遍） */
+  const draftsSeen = ref(0)
   /** 玩家刚发出去、后端还没回话时的即时气泡 */
   const pending = ref<PlayerSpeech | null>(null)
   /** 推荐回答项：玩家可以点一下填进输入框 */
@@ -60,6 +62,7 @@ export const useStoryStore = defineStore('story', () => {
     error.value = ''
     lastMeta.value = null
     drafts.value = []
+    draftsSeen.value = 0
     pending.value = null
     suggestionSeq += 1
     suggestions.value = []
@@ -119,6 +122,7 @@ export const useStoryStore = defineStore('story', () => {
     const index = drafts.value.findIndex((b) => b.key === key)
     if (index >= 0) drafts.value.splice(index, 1, block)
     else drafts.value.push(block)
+    draftsSeen.value += 1
   }
 
   function clearDrafts() {
@@ -174,7 +178,8 @@ export const useStoryStore = defineStore('story', () => {
       void loadCharacters()
     } catch (e) {
       pending.value = null
-      error.value = (e as ApiError).message ?? '生成失败'
+      const err = e as ApiError
+      error.value = err.code === 'E_TURN_CANCELLED' ? '已停止生成' : err.message ?? '生成失败'
     } finally {
       sending.value = false
       busyKind.value = ''
@@ -203,7 +208,8 @@ export const useStoryStore = defineStore('story', () => {
       void loadSuggestions()
       void loadCharacters()
     } catch (e) {
-      error.value = (e as ApiError).message ?? '时间流逝失败'
+      const err = e as ApiError
+      error.value = err.code === 'E_TURN_CANCELLED' ? '已停止生成' : err.message ?? '时间流逝失败'
     } finally {
       sending.value = false
       busyKind.value = ''
@@ -211,9 +217,20 @@ export const useStoryStore = defineStore('story', () => {
     }
   }
 
+  /** 让后端停掉正在跑的生成（玩家轮 / tick / 自动链）；等待中的请求会以 E_TURN_CANCELLED 返回 */
+  async function cancel() {
+    const sid = sessionId.value
+    if (!sid || !sending.value) return
+    try {
+      await sessionApi.cancel(sid)
+    } catch (e) {
+      error.value = (e as ApiError).message ?? '停止失败'
+    }
+  }
+
   return {
     sessionId, title, protagonistId, storyLabel, segments, sending, busyKind, error, lastMeta,
-    drafts, pending, suggestions, suggestionsLoading, characters, charactersLoading, isEmpty,
-    load, send, tick, reset, applyDraft, clearDrafts, loadSuggestions, loadCharacters,
+    drafts, draftsSeen, pending, suggestions, suggestionsLoading, characters, charactersLoading, isEmpty,
+    load, send, tick, cancel, reset, applyDraft, clearDrafts, loadSuggestions, loadCharacters,
   }
 })

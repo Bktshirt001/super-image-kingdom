@@ -32,11 +32,18 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 
 # 流式阶段回调：{type:"draft", kind, round, items}，由路由层转发到 WebSocket
 OnEvent = Callable[[dict], Awaitable[None]]
 
-from src.core.exceptions import E_NARR_EMPTY, E_SESSION_NOT_FOUND, NotFoundError
+from src.core.exceptions import (
+    E_NARR_EMPTY,
+    E_SESSION_NOT_FOUND,
+    E_TURN_CANCELLED,
+    AppError,
+    NotFoundError,
+)
 from src.core.schemas.character import CharacterState
 from src.core.schemas.control import RoundState
 from src.core.schemas.memory import EventMemory
@@ -70,6 +77,7 @@ from src.services.memory_service.service import MemoryService
 from src.services.narrative_service.orchestrator import closing_narrative, orchestrate, total_duration
 from src.services.narrative_service.player_segment import build_player_segment
 from src.services.narrative_service.tick import (
+    MAX_TICK_AREAS,
     TICK_SILENCE_TEXT,
     clamp_tick_minutes,
     group_states_by_area,
@@ -126,6 +134,38 @@ def _attach_avatar_refs(segments: list, states: list[CharacterState]) -> list:
     return out
 
 
+def _raise_if_cancelled(cancel_event: asyncio.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise AppError(E_TURN_CANCELLED, "已停止生成", status=409)
+
+
+async def _await_cancellable(awaitable, cancel_event: asyncio.Event | None):
+    """等待一个协程；取消开关被置位时立刻取消它并抛 E_TURN_CANCELLED。"""
+    if cancel_event is None:
+        return await awaitable
+    task = asyncio.ensure_future(awaitable)
+    cancel_wait = asyncio.create_task(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, cancel_wait}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            return task.result()
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+        raise AppError(E_TURN_CANCELLED, "已停止生成", status=409)
+    except asyncio.CancelledError:
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+        raise
+    finally:
+        cancel_wait.cancel()
+        with suppress(asyncio.CancelledError):
+            await cancel_wait
+
+
 class NarrativeService:
     def __init__(
         self,
@@ -162,10 +202,12 @@ class NarrativeService:
         branch_id: str = "main",
         mode: str = "player",
         on_event: OnEvent | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> dict:
         session = await self._sessions.get(session_id)
         if session is None:
             raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+        _raise_if_cancelled(cancel_event)
         # 玩家没传 scene 时用「这个世界的默认场景」（world.json），不写死任何题材
         scene = await self._resolve_scene(session, scene)
         scene_text = scene or "（未指定场景）"
@@ -176,8 +218,11 @@ class NarrativeService:
         # 1) 耗时标注 → 推进时间 → 落节点（整轮唯一一次推进）
         #    玩家没明说时间时，让模型从这句话里读跨度（llm_estimated），失败回落规则默认
         action_type = infer_action_type(user_input)
-        duration = await self._timeline.estimate_duration(
-            user_input, action_type, story_time=story_time, client=client, scene=scene_text
+        duration = await _await_cancellable(
+            self._timeline.estimate_duration(
+                user_input, action_type, story_time=story_time, client=client, scene=scene_text
+            ),
+            cancel_event,
         )
         new_time = await self._timeline.advance(session_id, duration.duration_min)
         node = await self._timeline.commit_turn(
@@ -222,8 +267,11 @@ class NarrativeService:
         protagonist = session.get("protagonist_id") or "player"
         # 主角有卡但不是 NPC：不进调度池，也不会被台词任务选中
         npc_states = [s for s in states if s.char_id != protagonist]
-        graph, positions, player_area = await self._prepare_space(
-            session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
+        graph, positions, player_area = await _await_cancellable(
+            self._prepare_space(
+                session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
+            ),
+            cancel_event,
         )
         names = {s.char_id: s.name for s in npc_states if s.name}
         player_name = await self._characters.name_of(session_id, protagonist) or "玩家"
@@ -241,6 +289,7 @@ class NarrativeService:
         loop_recent = list(recent_speeches)
 
         while True:
+            _raise_if_cancelled(cancel_event)
             candidates = select_candidates(
                 [npc_state_of(s, area_id=positions.get(s.char_id)) for s in npc_states],
                 topic=user_input,
@@ -262,14 +311,17 @@ class NarrativeService:
                 narrative_partial = lambda items: _emit_draft("narrative", items)
                 speech_partial = lambda items: _emit_draft("speech", items)
 
-            narratives, speeches = await asyncio.gather(
-                narrative_task.run(client, ctx_text=loop_ctx, core=core,
-                                   scene=scene_text, story_time=new_time, user_input=user_input,
-                                   passive=passive_briefs, lore_text=lore_text,
-                                   on_partial=narrative_partial),
-                speech_task.run(client, candidates=speaker_briefs, ctx_text=loop_ctx,
-                                core=core, scene=scene_text, user_input=user_input,
-                                lore_text=lore_text, on_partial=speech_partial),
+            narratives, speeches = await _await_cancellable(
+                asyncio.gather(
+                    narrative_task.run(client, ctx_text=loop_ctx, core=core,
+                                       scene=scene_text, story_time=new_time, user_input=user_input,
+                                       passive=passive_briefs, lore_text=lore_text,
+                                       on_partial=narrative_partial),
+                    speech_task.run(client, candidates=speaker_briefs, ctx_text=loop_ctx,
+                                    core=core, scene=scene_text, user_input=user_input,
+                                    lore_text=lore_text, on_partial=speech_partial),
+                ),
+                cancel_event,
             )
 
             segments, round_dropped = orchestrate(narratives, speeches)
@@ -448,6 +500,8 @@ class NarrativeService:
         profile=None,
         branch_id: str = "main",
         on_event: OnEvent | None = None,
+        max_areas: int | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> dict:
         """世界自主运转：玩家不说话，时间照走，NPC 在各自区域里活动。
 
@@ -457,6 +511,7 @@ class NarrativeService:
         session = await self._sessions.get(session_id)
         if session is None:
             raise NotFoundError(E_SESSION_NOT_FOUND, "会话不存在")
+        _raise_if_cancelled(cancel_event)
         scene = await self._resolve_scene(session, scene)
         scene_text = scene or "（未指定场景）"
 
@@ -490,8 +545,11 @@ class NarrativeService:
         protagonist = session.get("protagonist_id") or "player"
         npc_states = [s for s in states if s.char_id != protagonist]
 
-        graph, positions, player_area = await self._prepare_space(
-            session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
+        graph, positions, player_area = await _await_cancellable(
+            self._prepare_space(
+                session_id, branch_id, location_id, scene_text, npc_states, protagonist, client
+            ),
+            cancel_event,
         )
         names = {s.char_id: s.name for s in npc_states if s.name}
         player_name = await self._characters.name_of(session_id, protagonist) or "玩家"
@@ -499,13 +557,16 @@ class NarrativeService:
 
         # 3) 按区域演算：听得见的进剧情流，听不见的进事件记忆
         groups = group_states_by_area(npc_states, positions, graph)
-        tick_areas = pick_tick_areas(graph, groups, player_area)
+        tick_areas = pick_tick_areas(
+            graph, groups, player_area, max_areas=max_areas or MAX_TICK_AREAS
+        )
         collected: list = []
         offscreen_segments: list = []
         offscreen_events: list[dict] = []
         heard_areas: list[str] = []
 
         for area_index, area_id in enumerate(tick_areas):
+            _raise_if_cancelled(cancel_event)
             area_name = graph.area_name(area_id)
             briefs = [self._characters.brief_from_state(s) for s in groups.get(area_id, [])]
             audible = is_audible(graph, player_area, area_id)
@@ -520,19 +581,22 @@ class NarrativeService:
                     })
 
                 tick_partial = _emit_tick
-            segments = await world_tick_task.run(
-                client,
-                area_id=area_id,
-                area_name=area_name,
-                scene=scene_text,
-                story_time=new_time,
-                elapsed_min=elapsed,
-                core=core,
-                ctx_text=ctx_text,
-                briefs=briefs,
-                audible=audible,
-                lore_text=lore_text,
-                on_partial=tick_partial,
+            segments = await _await_cancellable(
+                world_tick_task.run(
+                    client,
+                    area_id=area_id,
+                    area_name=area_name,
+                    scene=scene_text,
+                    story_time=new_time,
+                    elapsed_min=elapsed,
+                    core=core,
+                    ctx_text=ctx_text,
+                    briefs=briefs,
+                    audible=audible,
+                    lore_text=lore_text,
+                    on_partial=tick_partial,
+                ),
+                cancel_event,
             )
             if not segments:
                 continue

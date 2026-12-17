@@ -17,7 +17,17 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from src.api.routes import converter, game, importer, session, settings_api, sik, snapshot, world
+from src.api.routes import (
+    converter,
+    game,
+    importer,
+    save,
+    session,
+    settings_api,
+    sik,
+    snapshot,
+    world,
+)
 from src.api.ws import router as ws_router
 from src.core import db
 from src.core.di import get_container
@@ -110,6 +120,7 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
 
 
 # ------------------------- 路由 -------------------------
+app.include_router(save.router)
 app.include_router(session.router)
 app.include_router(game.router)
 app.include_router(snapshot.router)

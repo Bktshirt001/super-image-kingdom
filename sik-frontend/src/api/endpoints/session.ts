@@ -132,6 +132,45 @@ export interface CharacterStatus {
   is_protagonist: boolean
 }
 
+export interface SaveCounts {
+  nodes: number
+  segments: number
+  snapshots: number
+  characters: number
+  character_areas: number
+  events: number
+  derived: number
+  area_graphs: number
+}
+
+export interface SaveImportedCard {
+  file: string
+  card_id: string
+  name: string
+  duplicate: boolean
+  moved_from?: string | null
+}
+
+export interface SaveCardError {
+  file: string
+  code: string
+  message: string
+}
+
+export interface SaveImportResult {
+  ok: boolean
+  session_id: string
+  title: string
+  world_id: string
+  world_created: boolean
+  source_session_id: string
+  source_filename: string
+  counts: SaveCounts
+  cards_imported: SaveImportedCard[]
+  card_errors: SaveCardError[]
+  warnings: string[]
+}
+
 export const sessionApi = {
   create: (payload: {
     title?: string
@@ -168,4 +207,11 @@ export const sessionApi = {
     http.get<never, { ok: boolean; items: CharacterStatus[]; count: number }>(
       `/sessions/${id}/characters`,
     ),
+  exportUrl: (id: string) => `/api/sessions/${encodeURIComponent(id)}/export`,
+  importSave: (file: File, targetWorld?: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (targetWorld) form.append('target_world', targetWorld)
+    return http.post<never, SaveImportResult>('/sessions/import', form)
+  },
 }

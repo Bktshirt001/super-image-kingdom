@@ -5,7 +5,7 @@ import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import NewSessionDialog from '../../components/NewSessionDialog.vue'
 import { useSessionStore } from '../../stores/session'
 import { worldApi, type WorldRow } from '../../api/endpoints/world'
-import type { SessionRow } from '../../api/endpoints/session'
+import { sessionApi, type SaveImportResult, type SessionRow } from '../../api/endpoints/session'
 import type { ApiError } from '../../api/http'
 
 const router = useRouter()
@@ -17,8 +17,60 @@ const worlds = ref<WorldRow[]>([])
 const pendingDelete = ref<SessionRow | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
+const saveInput = ref<HTMLInputElement | null>(null)
+const importing = ref(false)
+const importNotice = ref('')
+const importError = ref('')
 /** 每个世界分组可以折叠 / 展开；默认展开 */
 const collapsed = ref<Record<string, boolean>>({})
+
+function pickImport() {
+  if (importing.value) return
+  saveInput.value?.click()
+}
+
+function importSummary(res: SaveImportResult) {
+  const parts = [
+    `已导入「${res.title}」`,
+    `${res.counts.segments} 段剧情`,
+    `${res.counts.characters} 个角色`,
+    `${res.counts.events} 条记忆`,
+  ]
+  if (res.world_created) parts.push(`用包内世界书重建世界「${res.world_id}」`)
+  if (res.card_errors.length) parts.push(`${res.card_errors.length} 张卡未能导入`)
+  return parts.join('，')
+}
+
+async function onPickImport(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    importNotice.value = ''
+    importError.value = '存档包应为 .zip 文件'
+    return
+  }
+  importing.value = true
+  importNotice.value = ''
+  importError.value = ''
+  try {
+    const res = await sessionApi.importSave(file)
+    importNotice.value = importSummary(res)
+    if (res.card_errors.length) {
+      importError.value = res.card_errors
+        .slice(0, 3)
+        .map((e) => `${e.file}：${e.message}`)
+        .join('；')
+    }
+    await store.load()
+    await loadWorlds()
+  } catch (e) {
+    importError.value = (e as ApiError).message ?? '导入存档失败'
+  } finally {
+    importing.value = false
+  }
+}
 
 function toggleGroup(worldId: string) {
   collapsed.value[worldId] = !collapsed.value[worldId]
@@ -101,10 +153,25 @@ async function confirmDelete() {
         <h1 class="page-title">会话</h1>
         <p class="page-sub">每一条时间线都可以回溯、可以分叉</p>
       </div>
-      <button class="btn btn-primary" @click="openDialog()">＋ 新建会话</button>
+      <div class="head-actions">
+        <button class="btn btn-ghost" :disabled="importing" @click="pickImport()">
+          {{ importing ? '导入中…' : '导入存档' }}
+        </button>
+        <button class="btn btn-primary" @click="openDialog()">＋ 新建会话</button>
+        <input
+          ref="saveInput"
+          class="hidden-file"
+          type="file"
+          accept=".zip"
+          @change="onPickImport"
+        />
+      </div>
     </header>
 
-    <p v-if="store.error || deleteError" class="err">{{ store.error || deleteError }}</p>
+    <p v-if="store.error || deleteError || importError" class="err">
+      {{ store.error || deleteError || importError }}
+    </p>
+    <p v-if="importNotice" class="ok notice-line">{{ importNotice }}</p>
 
     <p v-if="store.loading && !store.items.length" class="hint loading">正在读取时间线…</p>
 
@@ -159,6 +226,15 @@ async function confirmDelete() {
                 >
                   时间轴
                 </button>
+                <a
+                  class="btn btn-ghost btn-sm export-link"
+                  :href="sessionApi.exportUrl(s.session_id)"
+                  :download="`sik-save-${s.session_id}.zip`"
+                  title="导出这个存档包（剧情、快照、记忆、角色与衍生设定）"
+                  @click.stop
+                >
+                  导出
+                </a>
                 <button class="btn btn-danger btn-sm" @click.stop="pendingDelete = s">删除</button>
               </div>
             </div>
@@ -190,6 +266,24 @@ async function confirmDelete() {
 .loading {
   padding: 40px 0;
   text-align: center;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hidden-file {
+  display: none;
+}
+
+.notice-line {
+  margin: 4px 0 14px;
+}
+
+.export-link {
+  text-decoration: none;
 }
 
 .group {

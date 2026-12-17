@@ -26,6 +26,7 @@ from src.services.converter_service.service import ConverterService
 from src.services.importer_service.service import ZipImporter
 from src.services.memory_service.service import MemoryService
 from src.services.narrative_service.service import NarrativeService
+from src.services.save_service.service import SaveService
 from src.services.sik_service.service import SikService
 from src.services.snapshot_service.service import SnapshotService
 from src.services.space_service.service import SpaceService
@@ -65,6 +66,7 @@ class Container:
         self.sik = SikService(self.sik_repo, self.settings.worlds_dir)
         self.converter = ConverterService(self.sik, self.sik_repo, world=self.world)
         self.importer = ZipImporter(self.world, self.sik)
+        self.save = SaveService(self.world, self.sik, worlds_dir=self.settings.worlds_dir)
         self.snapshots = SnapshotService(
             self.snapshot_repo,
             session_repo=self.session_repo,

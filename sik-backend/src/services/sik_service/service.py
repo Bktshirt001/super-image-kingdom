@@ -349,6 +349,12 @@ class SikService:
             return None
         return await self._repo.get_card_meta(card_id)
 
+    async def find_duplicate(self, card: SikCard) -> dict[str, Any] | None:
+        """按内容指纹查已登记的卡（改名/加标签不改变身份）。"""
+        if self._repo is None:
+            return None
+        return await self._repo.find_by_fingerprint(fingerprint(card))
+
     async def get_card(self, card_id: str) -> SikCard:
         meta = await self._repo.get_card_meta(card_id) if self._repo else None
         if not meta:

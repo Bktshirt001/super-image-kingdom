@@ -7,9 +7,10 @@ import {
   type WorldRow,
 } from '../../api/endpoints/world'
 import { sikApi, type SikCardMeta } from '../../api/endpoints/sik'
-import { importerApi, type ZipImportResult } from '../../api/endpoints/importer'
+import type { ZipImportResult } from '../../api/endpoints/importer'
 import type { ApiError } from '../../api/http'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
+import ZipImportDialog from '../../components/ZipImportDialog.vue'
 
 const worlds = ref<WorldRow[]>([])
 const activeId = ref('')
@@ -23,7 +24,8 @@ const notice = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const zipInput = ref<HTMLInputElement | null>(null)
 const importing = ref(false)
-const importingZip = ref(false)
+const zipFile = ref<File | null>(null)
+const zipDialogOpen = ref(false)
 const overwrite = ref(false)
 const showCreate = ref(false)
 const newId = ref('')
@@ -239,7 +241,7 @@ function zipSummary(res: ZipImportResult): string {
   return parts.join('，')
 }
 
-async function onPickZip(ev: Event) {
+function onPickZip(ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
@@ -248,32 +250,30 @@ async function onPickZip(ev: Event) {
     error.value = '只能导入 .zip 压缩包'
     return
   }
-  importingZip.value = true
   error.value = ''
   notice.value = ''
-  try {
-    const res = await importerApi.importZip(file, {
-      target_world: activeId.value || undefined,
-      overwrite: overwrite.value,
-    })
-    if (res.errors.length) {
-      const shown = res.errors
-        .slice(0, 3)
-        .map((e) => `${e.file}：${e.message}`)
-        .join('；')
-      error.value =
-        res.errors.length > 3
-          ? `${shown} 等 ${res.errors.length} 条问题`
-          : shown
-    }
-    notice.value = zipSummary(res)
-    const prefer = res.kind === 'world' ? res.world_id : activeId.value
-    await loadWorlds(prefer || undefined)
-  } catch (e) {
-    error.value = (e as ApiError).message ?? 'zip 导入失败'
-  } finally {
-    importingZip.value = false
+  zipFile.value = file
+  zipDialogOpen.value = true
+}
+
+function closeZipDialog() {
+  zipDialogOpen.value = false
+}
+
+async function onZipImported(res: ZipImportResult) {
+  zipDialogOpen.value = false
+  zipFile.value = null
+  if (res.errors?.length) {
+    const shown = res.errors
+      .slice(0, 3)
+      .map((e) => `${e.file}：${e.message}`)
+      .join('；')
+    error.value =
+      res.errors.length > 3 ? `${shown} 等 ${res.errors.length} 条问题` : shown
   }
+  notice.value = zipSummary(res)
+  const prefer = res.kind === 'world' ? res.world_id : activeId.value
+  await loadWorlds(prefer || undefined)
 }
 
 async function createWorld() {
@@ -416,9 +416,7 @@ onMounted(() => {
               class="hidden-file"
               @change="onPickZip"
             />
-            <button class="btn btn-ghost" :disabled="importingZip" @click="pickZip">
-              {{ importingZip ? '解包中…' : '导入 .zip' }}
-            </button>
+            <button class="btn btn-ghost" @click="pickZip">导入 .zip</button>
             <button class="btn btn-ghost" :disabled="!activeId" @click="exportWorld">
               导出 .zip
             </button>
@@ -566,6 +564,15 @@ onMounted(() => {
       danger
       @confirm="deleteWorld"
       @cancel="confirmDelete = false"
+    />
+
+    <ZipImportDialog
+      :open="zipDialogOpen"
+      :file="zipFile"
+      :target-world="activeId || undefined"
+      :initial-overwrite="overwrite"
+      @close="closeZipDialog"
+      @imported="onZipImported"
     />
   </div>
 </template>

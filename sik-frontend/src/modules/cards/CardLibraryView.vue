@@ -3,9 +3,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import { converterApi, sikApi, type ConverterTask, type SikCard, type SikCardMeta } from '../../api/endpoints/sik'
 import { worldApi, type WorldRow } from '../../api/endpoints/world'
-import { importerApi, type ZipImportResult } from '../../api/endpoints/importer'
+import type { ZipImportResult } from '../../api/endpoints/importer'
 import type { ApiError } from '../../api/http'
 import { useEsc } from '../../composables/useEsc'
+import ZipImportDialog from '../../components/ZipImportDialog.vue'
 
 const items = ref<SikCardMeta[]>([])
 const worlds = ref<WorldRow[]>([])
@@ -19,6 +20,8 @@ const detail = ref<SikCard | null>(null)
 const pendingDelete = ref<SikCardMeta | null>(null)
 const deleting = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+const zipFile = ref<File | null>(null)
+const zipDialogOpen = ref(false)
 const brokenAvatars = ref<Record<string, boolean>>({})
 function avatarUrl(cardId: string): string {
   return `/api/sik/${encodeURIComponent(cardId)}/avatar`
@@ -143,29 +146,17 @@ async function onPickFile(ev: Event) {
     error.value = '还没有可用的世界。请先到「世界书」页新建世界，或导入 .zip 世界包'
     return
   }
+  if (isZip) {
+    error.value = ''
+    notice.value = ''
+    zipFile.value = file
+    zipDialogOpen.value = true
+    return
+  }
   importing.value = true
   error.value = ''
   notice.value = ''
   try {
-    if (isZip) {
-      const res = await importerApi.importZip(file, {
-        target_world: importWorld.value || undefined,
-      })
-      if (res.errors.length) {
-        const shown = res.errors
-          .slice(0, 3)
-          .map((e) => `${e.file}：${e.message}`)
-          .join('；')
-        error.value =
-          res.errors.length > 3
-            ? `${shown} 等 ${res.errors.length} 条问题`
-            : shown
-      }
-      notice.value = cardZipSummary(res)
-      await load()
-      if (res.kind === 'world') importWorld.value = res.world_id
-      return
-    }
     if (isSik) {
       await sikApi.importFile(file, importWorld.value)
       await load()
@@ -184,6 +175,26 @@ async function onPickFile(ev: Event) {
   } finally {
     importing.value = false
   }
+}
+
+function closeZipDialog() {
+  zipDialogOpen.value = false
+}
+
+async function onZipImported(res: ZipImportResult) {
+  zipDialogOpen.value = false
+  zipFile.value = null
+  if (res.errors?.length) {
+    const shown = res.errors
+      .slice(0, 3)
+      .map((e) => `${e.file}：${e.message}`)
+      .join('；')
+    error.value =
+      res.errors.length > 3 ? `${shown} 等 ${res.errors.length} 条问题` : shown
+  }
+  notice.value = cardZipSummary(res)
+  await load()
+  if (res.kind === 'world') importWorld.value = res.world_id
 }
 
 function cardZipSummary(res: ZipImportResult): string {
@@ -598,6 +609,14 @@ function rows(card: SikCard) {
       danger
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
+    />
+
+    <ZipImportDialog
+      :open="zipDialogOpen"
+      :file="zipFile"
+      :target-world="importWorld || undefined"
+      @close="closeZipDialog"
+      @imported="onZipImported"
     />
   </div>
 </template>

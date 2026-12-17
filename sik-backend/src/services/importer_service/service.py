@@ -16,28 +16,35 @@ SikService.import_bytes；限制条目数 / 单文件 / 解压总量，拒绝路
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import re
+import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from src.core.exceptions import (
     E_BAD_JSON,
     E_BAD_REQUEST,
+    E_IMPORT_TASK_NOT_FOUND,
     E_NO_CHARA,
     E_TOO_LARGE,
     E_UNSUPPORTED_SPEC,
     AppError,
+    NotFoundError,
 )
 from src.core.schemas.sik import SikAssets, SikCard
+from src.core.settings import settings as default_settings
 from src.services.converter_service.mapping import card_id_for, convert_st_card
 from src.services.converter_service.png import extract_png_card, is_png
 from src.services.converter_service.service import parse_external_card
-from src.services.sik_service.service import MAX_ASSET_BYTES
-from src.services.world_service.service import safe_md_name
+from src.services.sik_service.service import MAX_ASSET_BYTES, unpack as unpack_sik
+from src.services.world_service.service import parse_markdown, safe_md_name
 from src.utils.world_paths import check_world_id
 
 MAX_ZIP_BYTES = 64 * 1024 * 1024
@@ -173,41 +180,105 @@ def _basename(name: str) -> str:
     return (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
 
 
-class ZipImporter:
-    """ZIP 解包导入：世界观包 / 角色卡包（自动判定）。"""
+def _classify_paths(
+    by_path: dict[str, bytes],
+) -> tuple[list[str], list[str], list[str], list[dict[str, str]]]:
+    md_paths: list[str] = []
+    card_paths: list[str] = []
+    config_paths: list[str] = []
+    skipped: list[dict[str, str]] = []
+    for path in sorted(by_path):
+        low = path.lower()
+        base = low.rsplit("/", 1)[-1]
+        if base == "world.json":
+            config_paths.append(path)
+        elif low.endswith(".md"):
+            md_paths.append(path)
+        elif low.endswith(CARD_SUFFIXES):
+            card_paths.append(path)
+        else:
+            skipped.append({"file": path, "reason": "不支持的文件类型"})
+    return md_paths, card_paths, config_paths, skipped
 
-    def __init__(self, world, sik) -> None:
+
+class ZipImporter:
+    """ZIP 解包导入：世界观包 / 角色卡包（自动判定），支持预览 + 后台异步进度。"""
+
+    JOB_KEEP = 30
+    TMP_MAX_AGE_SECONDS = 6 * 3600
+
+    def __init__(self, world, sik, *, tmp_dir: Path | str | None = None) -> None:
         self._world = world
         self._sik = sik
+        self._tmp_dir = (
+            Path(tmp_dir)
+            if tmp_dir
+            else Path(default_settings.data_dir) / "tmp" / "importer"
+        )
+        self._jobs: dict[str, dict[str, Any]] = {}
 
-    # ---- 入口 ----
-    async def import_zip(
-        self,
-        filename: str,
-        data: bytes,
-        *,
-        world_id: str | None = None,
-        target_world: str | None = None,
-        overwrite: bool = False,
-    ) -> dict[str, Any]:
-        entries, wrapper = _read_zip(data)
-        by_path = {path: raw for path, raw in entries}
-        md_paths: list[str] = []
-        card_paths: list[str] = []
-        config_paths: list[str] = []
-        skipped: list[dict[str, str]] = []
-        for path in sorted(by_path):
-            low = path.lower()
-            base = low.rsplit("/", 1)[-1]
-            if base == "world.json":
-                config_paths.append(path)
-            elif low.endswith(".md"):
-                md_paths.append(path)
-            elif low.endswith(CARD_SUFFIXES):
-                card_paths.append(path)
-            else:
-                skipped.append({"file": path, "reason": "不支持的文件类型"})
+    # ---- 任务：预览 + 异步导入 ----
+    def _new_job(self, filename: str, options: dict[str, Any]) -> dict[str, Any]:
+        task_id = f"imp_{uuid4().hex[:12]}"
+        job: dict[str, Any] = {
+            "task_id": task_id,
+            "filename": filename,
+            "status": "queued",
+            "stage": "等待开始",
+            "progress": 0,
+            "files_total": 0,
+            "files_done": 0,
+            "error": None,
+            "error_code": None,
+            "preview": None,
+            "result": None,
+            "created_at": time.time(),
+            "_options": options,
+        }
+        self._jobs[task_id] = job
+        self._prune_jobs()
+        return job
 
+    def _prune_jobs(self) -> None:
+        if len(self._jobs) <= self.JOB_KEEP:
+            return
+        finished = sorted(
+            (j for j in self._jobs.values() if j["status"] in ("done", "failed")),
+            key=lambda j: j.get("created_at", 0),
+        )
+        extra = len(self._jobs) - self.JOB_KEEP
+        for job in finished[:extra]:
+            self._jobs.pop(job.get("task_id", ""), None)
+
+    def _snapshot(self, job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "task_id": job["task_id"],
+            "filename": job["filename"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "progress": int(job["progress"]),
+            "files_total": int(job["files_total"]),
+            "files_done": int(job["files_done"]),
+            "error": job.get("error"),
+            "error_code": job.get("error_code"),
+            "preview": job.get("preview"),
+            "result": job.get("result"),
+        }
+
+    def _cleanup_tmp(self) -> None:
+        try:
+            cutoff = time.time() - self.TMP_MAX_AGE_SECONDS
+            for path in self._tmp_dir.glob("imp_*.zip"):
+                try:
+                    if path.stat().st_mtime < cutoff:
+                        path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+        except OSError:
+            return
+
+    @staticmethod
+    def _parse_config(by_path: dict[str, bytes], config_paths: list[str]) -> dict[str, Any]:
         config: dict[str, Any] = {
             "world_id": "", "name": None, "default_scene": None,
             "style": None, "demo_cards": None,
@@ -225,6 +296,375 @@ class ZipImporter:
             cards_raw = parsed.get("demo_cards")
             if isinstance(cards_raw, list):
                 config["demo_cards"] = [str(x).strip() for x in cards_raw if str(x).strip()][:12]
+        return config
+
+    async def start_preview(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        world_id: str | None = None,
+        target_world: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """保存上传的 zip 并启动后台分析；返回任务快照（轮询 get_task 获取预览）。"""
+        if not data:
+            raise AppError(E_BAD_REQUEST, "空文件")
+        if len(data) > MAX_ZIP_BYTES:
+            raise AppError(E_TOO_LARGE, "zip 压缩包超过 64MB")
+        self._tmp_dir.mkdir(parents=True, exist_ok=True)
+        self._cleanup_tmp()
+        job = self._new_job(
+            filename,
+            {"world_id": world_id, "target_world": target_world, "overwrite": overwrite},
+        )
+        path = self._tmp_dir / f"{job['task_id']}.zip"
+        path.write_bytes(data)
+        job["_zip_path"] = str(path)
+        job["_task"] = asyncio.create_task(
+            self._run_preview(
+                job, path, world_id=world_id, target_world=target_world, overwrite=overwrite,
+            )
+        )
+        return self._snapshot(job)
+
+    async def _run_preview(
+        self,
+        job: dict[str, Any],
+        path: Path,
+        *,
+        world_id: str | None,
+        target_world: str | None,
+        overwrite: bool,
+    ) -> None:
+        try:
+            job["_phase"] = "preview"
+            job["status"] = "running"
+            job["stage"] = "正在读取 zip"
+            job["progress"] = 5
+            data = await asyncio.to_thread(path.read_bytes)
+            entries, wrapper = await asyncio.to_thread(_read_zip, data)
+            job["files_total"] = len(entries)
+            job["stage"] = "正在分析包内容"
+            job["progress"] = 20
+            preview = await self._analyze(
+                job, job["filename"], entries, wrapper,
+                world_id=world_id, target_world=target_world, overwrite=overwrite,
+            )
+            job["preview"] = preview
+            job["status"] = "ready"
+            job["stage"] = "等待确认"
+            job["progress"] = 100
+        except AppError as exc:
+            job["status"] = "failed"
+            job["stage"] = "失败"
+            job["error_code"] = exc.code
+            job["error"] = exc.message
+            job["progress"] = 100
+        except Exception as exc:  # noqa: BLE001 - 后台任务兜底
+            job["status"] = "failed"
+            job["stage"] = "失败"
+            job["error_code"] = E_BAD_REQUEST
+            job["error"] = f"分析 zip 失败：{exc}"
+            job["progress"] = 100
+
+    @staticmethod
+    def _preview_progress(job: dict[str, Any], done: int, total: int) -> None:
+        total = max(total, 1)
+        job["files_done"] = done
+        job["files_total"] = total
+        job["progress"] = 20 + int(70 * min(done, total) / total)
+        job["stage"] = f"正在分析（{done}/{total}）"
+
+    async def _analyze(
+        self,
+        job: dict[str, Any],
+        filename: str,
+        entries: list[tuple[str, bytes]],
+        wrapper: str,
+        *,
+        world_id: str | None,
+        target_world: str | None,
+        overwrite: bool,
+    ) -> dict[str, Any]:
+        by_path = {path: raw for path, raw in entries}
+        md_paths, card_paths, config_paths, skipped = _classify_paths(by_path)
+
+        config = self._parse_config(by_path, config_paths)
+        total_steps = max(len(md_paths) + len(card_paths), 1)
+        job["files_total"] = total_steps
+        errors: list[dict[str, str]] = []
+        md_preview: list[dict[str, Any]] = []
+        if md_paths or config_paths:
+            if not md_paths and not card_paths:
+                raise AppError(E_BAD_REQUEST, "zip 里只有 world.json，没有可导入的 md 或角色卡")
+            explicit = (world_id or "").strip()
+            wid = check_world_id(explicit) if explicit else _derive_world_id(filename, wrapper, config)
+            exists = any(w["world_id"] == wid for w in self._world.list_worlds())
+            names_seen: set[str] = set()
+            for idx, path in enumerate(md_paths, start=1):
+                item = self._preview_md_item(path, by_path[path], skipped, errors, names_seen)
+                if item is not None:
+                    md_preview.append(item)
+                self._preview_progress(job, idx, total_steps)
+            cards = await self._preview_cards(
+                wid, by_path, card_paths, skipped, errors,
+                job=job, base_done=len(md_paths), total_steps=total_steps,
+            )
+            return {
+                "kind": "world",
+                "world_id": wid,
+                "world_name": config["name"] or "",
+                "world_exists": exists,
+                "overwrite": bool(overwrite),
+                "world_config": {
+                    "name": config["name"],
+                    "default_scene": config["default_scene"],
+                    "style": config["style"],
+                    "demo_cards": config["demo_cards"],
+                },
+                "md": md_preview,
+                "cards": cards,
+                "skipped": skipped,
+                "errors": errors,
+                "zip": {"filename": filename, "wrapper": wrapper, "file_count": len(entries)},
+            }
+        if card_paths:
+            wid = check_world_id(target_world)
+            worlds = self._world.list_worlds()
+            row = next((w for w in worlds if w["world_id"] == wid), None)
+            if row is None:
+                raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+            cards = await self._preview_cards(
+                wid, by_path, card_paths, skipped, errors,
+                job=job, base_done=0, total_steps=total_steps,
+            )
+            return {
+                "kind": "cards",
+                "world_id": wid,
+                "world_name": row.get("name") or "",
+                "world_exists": True,
+                "overwrite": bool(overwrite),
+                "world_config": None,
+                "md": [],
+                "cards": cards,
+                "skipped": skipped,
+                "errors": errors,
+                "zip": {"filename": filename, "wrapper": wrapper, "file_count": len(entries)},
+            }
+        raise AppError(
+            E_BAD_REQUEST,
+            "zip 里没有可导入的内容（支持世界观的 .md / world.json，或角色卡 .sik / .png / .json / .charx）",
+        )
+
+    def _preview_md_item(
+        self,
+        path: str,
+        raw: bytes,
+        skipped: list[dict[str, str]],
+        errors: list[dict[str, str]],
+        names_seen: set[str],
+    ) -> dict[str, Any] | None:
+        base = path.rsplit("/", 1)[-1]
+        item: dict[str, Any] = {
+            "file": path, "name": base, "ok": True, "entry_count": 0, "error": None,
+        }
+        try:
+            name = safe_md_name(base)
+        except AppError as exc:
+            errors.append({"file": path, "code": exc.code, "message": exc.message})
+            item.update({"ok": False, "error": exc.message})
+            return item
+        item["name"] = name
+        if name in names_seen:
+            msg = f"zip 内有多个同名的世界书文件：{name}，已跳过"
+            errors.append({"file": path, "code": E_BAD_REQUEST, "message": msg})
+            item.update({"ok": False, "error": msg})
+            return item
+        if len(raw) > MAX_MD_BYTES:
+            msg = f"{name} 超过 2MB"
+            errors.append({"file": path, "code": E_TOO_LARGE, "message": msg})
+            item.update({"ok": False, "error": msg})
+            return item
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            msg = f"{name} 不是 UTF-8 文本"
+            errors.append({"file": path, "code": E_BAD_JSON, "message": msg})
+            item.update({"ok": False, "error": msg})
+            return item
+        if not text.strip():
+            skipped.append({"file": path, "reason": "空文件"})
+            return None
+        names_seen.add(name)
+        try:
+            entries = parse_markdown(text, name)
+        except AppError as exc:
+            errors.append({"file": path, "code": exc.code, "message": exc.message})
+            item.update({"ok": False, "error": exc.message})
+            return item
+        item["entry_count"] = len(entries)
+        return item
+
+    async def _preview_cards(
+        self,
+        world_id: str,
+        by_path: dict[str, bytes],
+        paths: list[str],
+        skipped: list[dict[str, str]],
+        errors: list[dict[str, str]],
+        *,
+        job: dict[str, Any],
+        base_done: int,
+        total_steps: int,
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for idx, path in enumerate(paths, start=1):
+            base = path.rsplit("/", 1)[-1]
+            raw = by_path[path]
+            try:
+                low = base.lower()
+                if low.endswith(".sik"):
+                    card, _assets = unpack_sik(raw)
+                    fmt = "sik"
+                else:
+                    card, _assets, _source, fmt = self._parse_card_file(base, path, raw, by_path)
+                existing = await self._sik.find_duplicate(card)
+                old_world = (existing.get("world_id") or "demo") if existing else None
+                duplicate = bool(existing and old_world == world_id)
+                moved_from = None if (not existing or duplicate) else old_world
+                results.append({
+                    "file": path,
+                    "ok": True,
+                    "card_id": card.meta.card_id,
+                    "name": card.meta.name,
+                    "format": fmt,
+                    "identity": card.profile.identity,
+                    "has_avatar": bool(card.assets.avatar),
+                    "duplicate": duplicate,
+                    "moved_from": moved_from,
+                    "error": None,
+                    "message": None,
+                })
+            except AppError as exc:
+                if exc.code == E_NO_CHARA and path.lower().endswith(".png"):
+                    skipped.append({
+                        "file": path,
+                        "reason": "PNG 里没有角色卡数据，作为普通图片跳过",
+                    })
+                else:
+                    errors.append({"file": path, "code": exc.code, "message": exc.message})
+                    results.append({
+                        "file": path, "ok": False, "card_id": None, "name": None,
+                        "format": None, "identity": "", "has_avatar": False,
+                        "duplicate": False, "moved_from": None,
+                        "error": exc.code, "message": exc.message,
+                    })
+            self._preview_progress(job, base_done + idx, total_steps)
+        return results
+
+    async def start_commit(
+        self,
+        task_id: str,
+        *,
+        world_id: str | None = None,
+        target_world: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """确认预览后启动后台导入。"""
+        job = self._jobs.get(task_id)
+        if job is None:
+            raise NotFoundError(E_IMPORT_TASK_NOT_FOUND, "导入任务不存在")
+        if job["status"] in ("committing", "done"):
+            return self._snapshot(job)
+        if job["status"] == "failed":
+            if job.get("_phase") == "commit" and job.get("_zip_path"):
+                job["status"] = "ready"
+            else:
+                raise AppError(E_BAD_REQUEST, job.get("error") or "导入任务已失败，请重新上传")
+        if job["status"] != "ready":
+            raise AppError(E_BAD_REQUEST, "导入任务尚未分析完成，请稍候")
+        options = job.get("_options") or {}
+        wid = world_id if world_id is not None else options.get("world_id")
+        twid = target_world if target_world is not None else options.get("target_world")
+        ov = bool(overwrite) or bool(options.get("overwrite"))
+        job["_phase"] = "commit"
+        job["status"] = "committing"
+        job["stage"] = "正在导入"
+        job["progress"] = 5
+        job["error"] = None
+        job["error_code"] = None
+        job["_task"] = asyncio.create_task(
+            self._run_commit(job, world_id=wid, target_world=twid, overwrite=ov)
+        )
+        return self._snapshot(job)
+
+    async def _run_commit(
+        self,
+        job: dict[str, Any],
+        *,
+        world_id: str | None,
+        target_world: str | None,
+        overwrite: bool,
+    ) -> None:
+        path = Path(job.get("_zip_path") or "")
+        try:
+            data = await asyncio.to_thread(path.read_bytes)
+
+            def progress_cb(done: int, total: int) -> None:
+                total = max(total, 1)
+                job["files_done"] = done
+                job["files_total"] = total
+                job["progress"] = 10 + int(85 * min(done, total) / total)
+                job["stage"] = f"正在导入（{done}/{total}）"
+
+            result = await self.import_zip(
+                job["filename"], data, world_id=world_id, target_world=target_world,
+                overwrite=overwrite, progress_cb=progress_cb,
+            )
+            job["result"] = result
+            job["status"] = "done"
+            job["stage"] = "导入完成"
+            job["progress"] = 100
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        except AppError as exc:
+            job["status"] = "failed"
+            job["stage"] = "失败"
+            job["error_code"] = exc.code
+            job["error"] = exc.message
+            job["progress"] = 100
+        except Exception as exc:  # noqa: BLE001 - 后台任务兜底
+            job["status"] = "failed"
+            job["stage"] = "失败"
+            job["error_code"] = E_BAD_REQUEST
+            job["error"] = f"导入失败：{exc}"
+            job["progress"] = 100
+
+    def get_task(self, task_id: str) -> dict[str, Any]:
+        job = self._jobs.get(task_id)
+        if job is None:
+            raise NotFoundError(E_IMPORT_TASK_NOT_FOUND, "导入任务不存在")
+        return self._snapshot(job)
+
+    # ---- 入口 ----
+
+    async def import_zip(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        world_id: str | None = None,
+        target_world: str | None = None,
+        overwrite: bool = False,
+        progress_cb: Callable[[int, int], None] | None = None,
+    ) -> dict[str, Any]:
+        entries, wrapper = _read_zip(data)
+        by_path = {path: raw for path, raw in entries}
+        md_paths, card_paths, config_paths, skipped = _classify_paths(by_path)
+        config = self._parse_config(by_path, config_paths)
 
         if md_paths or config_paths:
             if not md_paths and not card_paths:
@@ -232,12 +672,12 @@ class ZipImporter:
             return await self._import_world_package(
                 filename, wrapper, by_path, md_paths, card_paths, config,
                 world_id=world_id, overwrite=overwrite, skipped=skipped,
-                file_count=len(entries),
+                file_count=len(entries), progress_cb=progress_cb,
             )
         if card_paths:
             return await self._import_card_package(
                 filename, wrapper, by_path, card_paths, target_world=target_world,
-                skipped=skipped, file_count=len(entries),
+                skipped=skipped, file_count=len(entries), progress_cb=progress_cb,
             )
         raise AppError(
             E_BAD_REQUEST,
@@ -249,7 +689,7 @@ class ZipImporter:
         self, zip_name: str, wrapper: str, by_path: dict[str, bytes],
         md_paths: list[str], card_paths: list[str], config: dict[str, Any],
         *, world_id: str | None, overwrite: bool, skipped: list[dict[str, str]],
-        file_count: int,
+        file_count: int, progress_cb: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         explicit = (world_id or "").strip()
         wid = check_world_id(explicit) if explicit else _derive_world_id(zip_name, wrapper, config)
@@ -315,7 +755,17 @@ class ZipImporter:
         if changes:
             self._world.update_world_config(wid, **changes)
 
-        cards = await self._import_cards(wid, by_path, card_paths, zip_name, errors, skipped)
+        total_steps = max(len(md_paths) + len(card_paths), 1)
+        if progress_cb is not None:
+            progress_cb(len(md_paths), total_steps)
+        cards = await self._import_cards(
+            wid, by_path, card_paths, zip_name, errors, skipped,
+            on_item=(
+                (lambda done: progress_cb(len(md_paths) + done, total_steps))
+                if progress_cb is not None
+                else None
+            ),
+        )
         world_row = next(
             (w for w in self._world.list_worlds() if w["world_id"] == wid), None,
         )
@@ -337,12 +787,21 @@ class ZipImporter:
         self, zip_name: str, wrapper: str, by_path: dict[str, bytes],
         card_paths: list[str], *, target_world: str | None,
         skipped: list[dict[str, str]], file_count: int,
+        progress_cb: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         wid = check_world_id(target_world)
         if not any(w["world_id"] == wid for w in self._world.list_worlds()):
             raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
         errors: list[dict[str, str]] = []
-        cards = await self._import_cards(wid, by_path, card_paths, zip_name, errors, skipped)
+        total_steps = max(len(card_paths), 1)
+        cards = await self._import_cards(
+            wid, by_path, card_paths, zip_name, errors, skipped,
+            on_item=(
+                (lambda done: progress_cb(done, total_steps))
+                if progress_cb is not None
+                else None
+            ),
+        )
         return {
             "kind": "cards",
             "world_id": wid,
@@ -360,9 +819,10 @@ class ZipImporter:
     async def _import_cards(
         self, world_id: str, by_path: dict[str, bytes], paths: list[str],
         zip_name: str, errors: list[dict[str, str]], skipped: list[dict[str, str]],
+        on_item: Callable[[int], None] | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        for path in paths:
+        for idx, path in enumerate(paths, start=1):
             raw = by_path[path]
             base = path.rsplit("/", 1)[-1]
             try:
@@ -381,6 +841,8 @@ class ZipImporter:
                 })
                 continue
             results.append({"file": path, "ok": True, **row})
+            if on_item is not None:
+                on_item(idx)
         return results
 
     async def _import_one_card(
@@ -395,6 +857,18 @@ class ZipImporter:
             )
             return self._card_meta(meta, format="sik")
 
+        card, assets, source, fmt = self._parse_card_file(filename, path, raw, by_path)
+        container = self._sik.pack_to_bytes(card, assets)
+        meta = await self._sik.import_bytes(
+            container, world_id=world_id, source=source, origin_ref=origin_ref,
+        )
+        return self._card_meta(meta, format=fmt)
+
+    def _parse_card_file(
+        self, filename: str, path: str, raw: bytes, by_path: dict[str, bytes],
+    ) -> tuple[SikCard, dict[str, bytes] | None, str, str]:
+        """解析单个角色卡文件（不落库）；返回 (card, assets, source, format)。"""
+        low = filename.lower()
         if low.endswith(".png"):
             if not is_png(raw):
                 raise AppError(E_BAD_JSON, "PNG 文件已损坏或不是图片")
@@ -431,11 +905,7 @@ class ZipImporter:
         card.meta.card_id = card_id_for(
             card.model_dump(by_alias=True, mode="json"), card.meta.name,
         )
-        container = self._sik.pack_to_bytes(card, assets)
-        meta = await self._sik.import_bytes(
-            container, world_id=world_id, source=source, origin_ref=origin_ref,
-        )
-        return self._card_meta(meta, format=fmt)
+        return card, assets, source, fmt
 
     @staticmethod
     def _card_meta(meta: dict[str, Any], *, format: str) -> dict[str, Any]:

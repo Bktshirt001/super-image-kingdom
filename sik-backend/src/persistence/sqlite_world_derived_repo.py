@@ -78,6 +78,7 @@ class SqliteWorldDerivedRepo:
         session_id: str | None = None,
         branch_id: str | None = None,
         status: str | None = None,
+        source: str | None = None,
         limit: int = 100,
     ) -> list[WorldDerived]:
         where: list[str] = []
@@ -94,6 +95,9 @@ class SqliteWorldDerivedRepo:
         if status is not None:
             where.append("status = :status")
             params["status"] = status
+        if source is not None:
+            where.append("source = :source")
+            params["source"] = source
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         async with db.read_session() as s:
             r = await s.execute(
@@ -130,6 +134,15 @@ class SqliteWorldDerivedRepo:
             res = await s.execute(
                 text("DELETE FROM world_derived WHERE world_id = :wid"),
                 {"wid": world_id},
+            )
+            return int(res.rowcount or 0)
+
+    async def delete(self, wid: str) -> int:
+        """删除一条衍生设定（用户手动删除，或已写回世界书后收尾）。"""
+        async with db.write_session() as s:
+            res = await s.execute(
+                text("DELETE FROM world_derived WHERE wid = :wid"),
+                {"wid": wid},
             )
             return int(res.rowcount or 0)
 

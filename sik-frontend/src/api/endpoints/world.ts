@@ -55,15 +55,27 @@ export const worldApi = {
     worldId: string,
     body: { name?: string; default_scene?: string; style?: string; demo_cards?: string[] },
   ) => http.put<never, { ok: boolean; world: WorldDetail }>(`/worlds/${worldId}`, body),
-  derived: (worldId: string, status?: string) =>
+  derived: (
+    worldId: string,
+    filters?: { status?: string; source?: string; session_id?: string },
+  ) =>
     http.get<never, { ok: boolean; items: WorldDerived[]; count: number }>(
       `/worlds/${worldId}/derived`,
-      { params: status ? { status } : undefined },
+      { params: filters && Object.keys(filters).length ? filters : undefined },
     ),
   reviewDerived: (worldId: string, derivedId: string, action: 'adopt' | 'reject' | 'pending') =>
     http.post<never, { ok: boolean; item: WorldDerived }>(
       `/worlds/${worldId}/derived/${derivedId}/review`,
       { action },
+    ),
+  writebackDerived: (worldId: string, derivedId: string) =>
+    http.post<
+      never,
+      { ok: boolean; world_id: string; wid: string; file: string; title: string; entry_count: number }
+    >(`/worlds/${worldId}/derived/${derivedId}/writeback`),
+  removeDerived: (worldId: string, derivedId: string) =>
+    http.delete<never, { ok: boolean; world_id: string; wid: string; deleted: boolean }>(
+      `/worlds/${worldId}/derived/${derivedId}`,
     ),
   importMd: (worldId: string, file: File, overwrite = false) => {
     const form = new FormData()

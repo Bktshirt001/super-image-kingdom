@@ -39,6 +39,7 @@ SEARCH_MAX_CHARS = 1200
 _MD_NAME_RE = re.compile(r'^[^\\/:*?"<>|\r\n]{1,80}\.md$', re.I)
 STARTER_MD_NAME = "01-世界基调.md"
 WORLD_CONFIG_NAME = "world.json"
+DERIVED_MD_NAME = "99-衍生设定.md"
 
 # 世界没有任何设定时给模型的中性兜底：只说「没有设定」，不替用户决定世界长什么样。
 # 题材、地点、默认场景都由世界自己的 md / world.json 提供，框架不内置某个游戏。
@@ -426,11 +427,66 @@ class WorldService:
             return []
 
     async def list_derived(
-        self, world_id: str, *, status: str | None = None, limit: int = 100,
+        self, world_id: str, *, status: str | None = None,
+        source: str | None = None, session_id: str | None = None,
+        branch_id: str | None = None, limit: int = 100,
     ) -> list[WorldDerived]:
         if self._derived is None:
             return []
-        return await self._derived.list_derived(world_id, status=status, limit=limit)
+        return await self._derived.list_derived(
+            world_id, status=status, source=source,
+            session_id=session_id, branch_id=branch_id, limit=limit,
+        )
+
+    async def delete_derived(self, world_id: str, wid: str) -> dict[str, Any]:
+        """删除一条衍生设定（人工清理）。"""
+        if self._derived is None:
+            raise AppError(E_BAD_REQUEST, "当前没有接世界观衍生存储")
+        row = await self._derived.get(wid)
+        if row is None or row.world_id != world_id:
+            raise NotFoundError(E_DERIVED_NOT_FOUND, "衍生设定不存在")
+        deleted = await self._derived.delete(wid)
+        return {"world_id": world_id, "wid": wid, "deleted": bool(deleted)}
+
+    async def write_derived_to_md(self, world_id: str, wid: str) -> dict[str, Any]:
+        """把一条衍生设定写进世界书的 md（99-衍生设定.md），写完删除这条衍生记录。
+
+        写回后它变成普通世界书条目：常驻权重按 md 文件 front matter（默认 3），
+        导出世界 zip / 存档包、搜索、分叉都会自然带上它。
+        """
+        if self._derived is None:
+            raise AppError(E_BAD_REQUEST, "当前没有接世界观衍生存储")
+        wid_check = check_world_id(world_id)
+        row = await self._derived.get(wid)
+        if row is None or row.world_id != wid_check:
+            raise NotFoundError(E_DERIVED_NOT_FOUND, "衍生设定不存在")
+        topic = (row.parent_topic or "衍生设定").strip() or "衍生设定"
+        summary = (row.summary or "").strip()
+        if not summary:
+            raise AppError(E_BAD_REQUEST, "衍生设定内容为空，不能写回世界书")
+        path = self._world_path(wid_check)
+        path.mkdir(parents=True, exist_ok=True)
+        target = path / DERIVED_MD_NAME
+        existing = target.read_text(encoding="utf-8") if target.exists() else ""
+        heading = f"## {topic}"
+        n = 1
+        while any(line.strip() == heading for line in existing.splitlines()):
+            n += 1
+            heading = f"## {topic}（{n}）"
+        if not existing.strip():
+            existing = "---\ntags: [剧情衍生]\n---\n"
+        text_out = existing.rstrip("\n") + "\n\n" + heading + "\n\n" + summary + "\n"
+        target.write_text(text_out, encoding="utf-8", newline="\n")
+        self._cache.pop(str(path), None)
+        await self._derived.delete(wid)
+        entries = parse_markdown(text_out, DERIVED_MD_NAME)
+        return {
+            "world_id": wid_check,
+            "wid": wid,
+            "file": DERIVED_MD_NAME,
+            "title": heading[3:].strip(),
+            "entry_count": len(entries),
+        }
 
     async def review_derived(self, world_id: str, wid: str, *, action: str) -> WorldDerived:
         """人工确认：adopt → promoted（进核心与检索），reject → rejected，pending → 待审。"""

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from src.core import db
+from src.core.exceptions import AppError, NotFoundError
 from src.core.schemas.common import StoryTime
 from src.core.schemas.segment import NarrativeSegment
 from src.core.schemas.timeline import TimelineNode
@@ -63,12 +64,12 @@ def _derived(
     summary: str = "渡鸦坡的旧矿三年前就塌了。", importance: int = 3,
     confidence: float = 0.6, tags: list[str] | None = None,
     status: str = "pending_review", created_at_min: int = 0,
-    source_node_id: str = "",
+    source_node_id: str = "", source: str = "auto-derived",
 ) -> WorldDerived:
     return WorldDerived(
         wid=wid, world_id=world_id, session_id=session_id, branch_id=branch_id,
         parent_topic=parent_topic, summary=summary, confidence=confidence,
-        importance=importance, tags=tags or [], status=status,
+        source=source, importance=importance, tags=tags or [], status=status,
         created_at_min=created_at_min, source_node_id=source_node_id,
     )
 
@@ -322,5 +323,107 @@ def test_replay_rewind_rejects_later_derived(env) -> None:
         await service.rewind("node_1", mode="replay")
         assert (await repo.get(early)).status == "pending_review"
         assert (await repo.get(late)).status == "rejected"
+
+    asyncio.run(go())
+
+
+def test_repo_filters_source_session_and_delete(env) -> None:
+    repo: SqliteWorldDerivedRepo = env["derived"]
+
+    async def go():
+        auto = await repo.save(_derived(summary="自动设定。", source="auto-derived",
+                                        session_id="sess_a"))
+        manual = await repo.save(_derived(summary="手写设定。", source="manual",
+                                          session_id="sess_b"))
+        assert [r.wid for r in await repo.list_derived("w1", source="manual")] == [manual]
+        assert [r.wid for r in await repo.list_derived("w1", source="auto-derived")] == [auto]
+        assert [r.wid for r in await repo.list_derived(
+            "w1", session_id="sess_b", source="manual")] == [manual]
+        assert await repo.delete(manual) == 1
+        assert await repo.get(manual) is None
+        assert await repo.delete(manual) == 0
+
+    asyncio.run(go())
+
+
+def test_world_service_derived_filters_delete_and_writeback(env, tmp_path: Path) -> None:
+    repo: SqliteWorldDerivedRepo = env["derived"]
+    worlds_dir = tmp_path / "worlds"
+    world = WorldService(worlds_dir=worlds_dir, derived_repo=repo)
+
+    async def go():
+        world.create_world("w1", "测试世界", "酒馆", "奇幻")
+        auto_a = await repo.save(_derived(
+            summary="渡鸦坡旧矿三年前塌了，矿道常年积雪。", status="promoted",
+            parent_topic="旧矿", session_id="sess_a", source="auto-derived",
+        ))
+        manual = await repo.save(_derived(
+            summary="镇上新来了个收信仰税的神父。", parent_topic="教会",
+            session_id="sess_b", source="manual",
+        ))
+        assert [r.wid for r in await world.list_derived("w1", source="manual")] == [manual]
+        assert [r.wid for r in await world.list_derived("w1", session_id="sess_a")] == [auto_a]
+
+        row = await world.write_derived_to_md("w1", auto_a)
+        assert row["file"] == "99-衍生设定.md" and row["title"] == "旧矿"
+        text = (worlds_dir / "w1" / "99-衍生设定.md").read_text(encoding="utf-8")
+        assert "## 旧矿" in text and "矿道常年积雪" in text
+        assert await repo.get(auto_a) is None
+        entries = world.list_entries("w1")
+        assert any(e.title == "旧矿" for e in entries)
+        hits = await world.search("w1", "旧矿", limit=5)
+        assert any(h["title"] == "旧矿" for h in hits)
+
+        dup = await repo.save(_derived(
+            summary="另一条旧矿传闻。", parent_topic="旧矿", session_id="sess_a",
+        ))
+        row2 = await world.write_derived_to_md("w1", dup)
+        assert row2["title"] == "旧矿（2）"
+        text2 = (worlds_dir / "w1" / "99-衍生设定.md").read_text(encoding="utf-8")
+        assert "## 旧矿（2）" in text2 and "另一条旧矿传闻。" in text2
+
+        deleted = await world.delete_derived("w1", manual)
+        assert deleted["deleted"] is True and await repo.get(manual) is None
+        with pytest.raises(NotFoundError):
+            await world.delete_derived("w1", manual)
+        with pytest.raises(NotFoundError):
+            await world.write_derived_to_md("w1", manual)
+
+    asyncio.run(go())
+
+
+def test_derived_routes_filter_writeback_and_delete(env, tmp_path: Path) -> None:
+    from src.api.routes import world as world_routes
+
+    repo: SqliteWorldDerivedRepo = env["derived"]
+    world = WorldService(worlds_dir=tmp_path / "worlds", derived_repo=repo)
+
+    class FakeContainer:
+        def __init__(self, w) -> None:
+            self.world = w
+
+    async def go():
+        world.create_world("w1", "测试世界", "酒馆", "奇幻")
+        auto_a = await repo.save(_derived(world_id="w1", session_id="sess_a",
+                                          summary="自动条目。"))
+        manual = await repo.save(_derived(
+            world_id="w1", session_id="sess_b", summary="手写条目。",
+            parent_topic="教会", source="manual",
+        ))
+        c = FakeContainer(world)
+
+        res = await world_routes.list_derived("w1", source="manual", c=c)
+        assert res["count"] == 1 and res["items"][0]["wid"] == manual
+        res = await world_routes.list_derived("w1", session_id="sess_a", c=c)
+        assert [i["wid"] for i in res["items"]] == [auto_a]
+        with pytest.raises(AppError):
+            await world_routes.list_derived("w1", source="nope", c=c)
+
+        wb = await world_routes.writeback_derived("w1", auto_a, c=c)
+        assert wb["ok"] and wb["file"] == "99-衍生设定.md"
+        assert await repo.get(auto_a) is None
+        dl = await world_routes.delete_derived("w1", manual, c=c)
+        assert dl["ok"] and dl["deleted"] is True
+        assert await repo.get(manual) is None
 
     asyncio.run(go())

@@ -41,6 +41,7 @@ class ReviewDerivedIn(BaseModel):
 
 
 _DERIVED_STATUSES = {"pending_review", "promoted", "rejected", "active"}
+_DERIVED_SOURCES = {"auto-derived", "manual"}
 
 
 def _check_world_id(world_id: str) -> str:
@@ -119,12 +120,19 @@ async def delete_world(world_id: str, c: Container = Depends(container)) -> dict
 
 
 @router.get("/{world_id}/derived")
-async def list_derived(world_id: str, status: str | None = None, limit: int = 100,
+async def list_derived(world_id: str, status: str | None = None,
+                       source: str | None = None, session_id: str | None = None,
+                       limit: int = 100,
                        c: Container = Depends(container)) -> dict:
     wid = _check_world_id(world_id)
     if status is not None and status not in _DERIVED_STATUSES:
         raise AppError(E_BAD_REQUEST, f"未知状态：{status}")
-    items = await c.world.list_derived(wid, status=status, limit=min(max(limit, 1), 200))
+    if source is not None and source not in _DERIVED_SOURCES:
+        raise AppError(E_BAD_REQUEST, f"未知来源：{source}")
+    items = await c.world.list_derived(
+        wid, status=status, source=source, session_id=session_id or None,
+        limit=min(max(limit, 1), 200),
+    )
     return {"ok": True, "items": [d.model_dump() for d in items], "count": len(items)}
 
 
@@ -134,6 +142,22 @@ async def review_derived(world_id: str, derived_id: str, body: ReviewDerivedIn,
     wid = _check_world_id(world_id)
     item = await c.world.review_derived(wid, derived_id, action=body.action)
     return {"ok": True, "item": item.model_dump()}
+
+
+@router.post("/{world_id}/derived/{derived_id}/writeback")
+async def writeback_derived(world_id: str, derived_id: str,
+                            c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    row = await c.world.write_derived_to_md(wid, derived_id)
+    return {"ok": True, **row}
+
+
+@router.delete("/{world_id}/derived/{derived_id}")
+async def delete_derived(world_id: str, derived_id: str,
+                         c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    row = await c.world.delete_derived(wid, derived_id)
+    return {"ok": True, **row}
 
 
 @router.get("/{world_id}")

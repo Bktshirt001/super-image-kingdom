@@ -17,6 +17,10 @@ const activeId = ref('')
 const entries = ref<WorldEntry[]>([])
 const derived = ref<WorldDerived[]>([])
 const reviewing = ref('')
+const derivedStatus = ref('')
+const derivedSource = ref('')
+const derivedSession = ref('')
+const confirmDerived = ref<WorldDerived | null>(null)
 const loading = ref(false)
 const loadingEntries = ref(false)
 const error = ref('')
@@ -49,6 +53,26 @@ const DERIVED_STATUS: Record<string, string> = {
   rejected: '已忽略',
   active: '生效中',
 }
+
+const DERIVED_SOURCES: Record<string, string> = {
+  'auto-derived': '自动衍生',
+  manual: '人工',
+}
+
+const derivedSessions = computed(() => {
+  const seen = new Set<string>()
+  for (const d of derived.value) if (d.session_id) seen.add(d.session_id)
+  return [...seen]
+})
+
+const filteredDerived = computed(() =>
+  derived.value.filter(
+    (d) =>
+      (!derivedStatus.value || d.status === derivedStatus.value) &&
+      (!derivedSource.value || d.source === derivedSource.value) &&
+      (!derivedSession.value || d.session_id === derivedSession.value),
+  ),
+)
 
 const sections = computed(() => {
   const byFile = new Map<string, WorldEntry[]>()
@@ -112,6 +136,44 @@ async function loadEntries() {
   }
 }
 
+async function writebackDerived(d: WorldDerived) {
+  if (reviewing.value) return
+  reviewing.value = d.wid
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await worldApi.writebackDerived(activeId.value, d.wid)
+    notice.value = `已把衍生设定「${res.title}」写回世界书 ${res.file}（现在共 ${res.entry_count} 条条目）`
+    await loadEntries()
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '写回世界书失败'
+  } finally {
+    reviewing.value = ''
+  }
+}
+
+function askDeleteDerived(d: WorldDerived) {
+  confirmDerived.value = d
+}
+
+async function deleteDerived() {
+  const d = confirmDerived.value
+  if (!d || reviewing.value) return
+  reviewing.value = d.wid
+  error.value = ''
+  notice.value = ''
+  try {
+    await worldApi.removeDerived(activeId.value, d.wid)
+    confirmDerived.value = null
+    notice.value = `已删除衍生设定「${d.parent_topic || '衍生设定'}」`
+    await loadEntries()
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '删除衍生设定失败'
+  } finally {
+    reviewing.value = ''
+  }
+}
+
 async function review(d: WorldDerived, action: 'adopt' | 'reject' | 'pending') {
   if (reviewing.value) return
   reviewing.value = d.wid
@@ -136,6 +198,9 @@ function selectWorld(id: string) {
   activeId.value = id
   notice.value = ''
   showConfig.value = false
+  derivedStatus.value = ''
+  derivedSource.value = ''
+  derivedSession.value = ''
   void loadEntries()
 }
 
@@ -511,21 +576,58 @@ onMounted(() => {
           <section v-if="derived.length" class="file-block derived-block">
             <header class="file-head">
               <h3>世界观衍生（从剧情里提炼）</h3>
-              <span class="count">{{ derived.length }} 条</span>
+              <span class="count">
+                {{ filteredDerived.length === derived.length ? `${derived.length} 条` : `${filteredDerived.length} / ${derived.length} 条` }}
+              </span>
             </header>
             <p class="derived-hint">
               每轮结束时从剧情里提炼出的新设定，只有「采纳」的才会进入核心上下文与检索；
+              「写回 md」会把它变成世界书里的普通条目（写进 99-衍生设定.md）并从衍生列表移除；
               点「采纳 / 待审 / 忽略」可随时改判。
             </p>
+            <div class="derived-filters">
+              <label>
+                状态
+                <select v-model="derivedStatus" class="select">
+                  <option value="">全部</option>
+                  <option v-for="(label, key) in DERIVED_STATUS" :key="key" :value="key">
+                    {{ label }}
+                  </option>
+                </select>
+              </label>
+              <label>
+                来源
+                <select v-model="derivedSource" class="select">
+                  <option value="">全部</option>
+                  <option v-for="(label, key) in DERIVED_SOURCES" :key="key" :value="key">
+                    {{ label }}
+                  </option>
+                </select>
+              </label>
+              <label>
+                会话
+                <select v-model="derivedSession" class="select">
+                  <option value="">全部</option>
+                  <option v-for="s in derivedSessions" :key="s" :value="s">{{ s }}</option>
+                </select>
+              </label>
+            </div>
+            <p v-if="!filteredDerived.length" class="derived-hint">
+              当前筛选条件下没有衍生条目。
+            </p>
             <ul class="entries">
-              <li v-for="d in derived" :key="d.wid" class="entry derived-entry">
+              <li v-for="d in filteredDerived" :key="d.wid" class="entry derived-entry">
                 <div class="entry-head">
                   <strong>{{ d.parent_topic || '衍生设定' }}</strong>
                   <span class="badge" :class="'st-' + d.status">
                     {{ DERIVED_STATUS[d.status] || d.status }}
                   </span>
+                  <span class="badge">{{ DERIVED_SOURCES[d.source] || d.source }}</span>
                   <span class="badge">重要度 {{ d.importance }}</span>
                   <span class="badge">置信 {{ Math.round((d.confidence || 0) * 100) }}%</span>
+                  <span v-if="d.session_id" class="badge" :title="d.session_id">
+                    会话 {{ d.session_id.slice(-6) }}
+                  </span>
                   <span v-for="t in d.tags" :key="t" class="tag">{{ t }}</span>
                   <span class="derived-actions">
                     <button
@@ -546,6 +648,17 @@ onMounted(() => {
                       :disabled="reviewing === d.wid"
                       @click="review(d, 'reject')"
                     >忽略</button>
+                    <button
+                      class="mini-btn"
+                      :disabled="reviewing === d.wid"
+                      title="写进 99-衍生设定.md，成为普通世界书条目"
+                      @click="writebackDerived(d)"
+                    >写回 md</button>
+                    <button
+                      class="mini-btn danger"
+                      :disabled="reviewing === d.wid"
+                      @click="askDeleteDerived(d)"
+                    >删除</button>
                   </span>
                 </div>
                 <p class="body">{{ d.summary }}</p>
@@ -564,6 +677,16 @@ onMounted(() => {
       danger
       @confirm="deleteWorld"
       @cancel="confirmDelete = false"
+    />
+
+    <ConfirmDialog
+      :open="confirmDerived !== null"
+      :title="`删除衍生设定「${confirmDerived?.parent_topic || '衍生设定'}」？`"
+      desc="这条从剧情里提炼的设定会从衍生列表移除，不会写进世界书的 md，也不可恢复。"
+      confirm-text="删除"
+      danger
+      @confirm="deleteDerived"
+      @cancel="confirmDerived = null"
     />
 
     <ZipImportDialog
@@ -885,6 +1008,29 @@ onMounted(() => {
   border-color: var(--accent-line);
 }
 
+.derived-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin: 0 0 10px;
+}
+
+.derived-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.derived-filters .select {
+  padding: 4px 8px;
+  font-size: 12px;
+  min-width: 96px;
+}
+
 .derived-actions {
   margin-left: auto;
   display: inline-flex;
@@ -904,6 +1050,11 @@ onMounted(() => {
 .mini-btn:hover:not(:disabled) {
   border-color: var(--accent-line);
   color: var(--accent);
+}
+
+.mini-btn.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .mini-btn:disabled {

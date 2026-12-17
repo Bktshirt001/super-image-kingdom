@@ -7,6 +7,7 @@ import {
   type WorldRow,
 } from '../../api/endpoints/world'
 import { sikApi, type SikCardMeta } from '../../api/endpoints/sik'
+import { importerApi, type ZipImportResult } from '../../api/endpoints/importer'
 import type { ApiError } from '../../api/http'
 
 const worlds = ref<WorldRow[]>([])
@@ -19,7 +20,9 @@ const loadingEntries = ref(false)
 const error = ref('')
 const notice = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const zipInput = ref<HTMLInputElement | null>(null)
 const importing = ref(false)
+const importingZip = ref(false)
 const overwrite = ref(false)
 const showCreate = ref(false)
 const newId = ref('')
@@ -207,6 +210,65 @@ async function onPickFile(ev: Event) {
   }
 }
 
+function pickZip() {
+  zipInput.value?.click()
+}
+
+function zipSummary(res: ZipImportResult): string {
+  const parts: string[] = []
+  if (res.kind === 'world') {
+    const verb = res.world_created ? '已新建' : '已更新'
+    parts.push(
+      `${verb}世界「${res.world?.name || res.world_id}」（${res.world_id}）`,
+    )
+    if (res.md_imported.length) parts.push(`世界书 ${res.md_imported.length} 篇`)
+  }
+  const okCards = res.cards.filter((c) => c.ok !== false).length
+  const dup = res.cards.filter((c) => c.ok !== false && c.duplicate).length
+  if (okCards) {
+    parts.push(`${okCards} 张角色卡${dup ? `（其中 ${dup} 张已存在）` : ''}`)
+  }
+  if (res.skipped.length) parts.push(`跳过 ${res.skipped.length} 个文件`)
+  return parts.join('，')
+}
+
+async function onPickZip(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    error.value = '只能导入 .zip 压缩包'
+    return
+  }
+  importingZip.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await importerApi.importZip(file, {
+      target_world: activeId.value || undefined,
+      overwrite: overwrite.value,
+    })
+    if (res.errors.length) {
+      const shown = res.errors
+        .slice(0, 3)
+        .map((e) => `${e.file}：${e.message}`)
+        .join('；')
+      error.value =
+        res.errors.length > 3
+          ? `${shown} 等 ${res.errors.length} 条问题`
+          : shown
+    }
+    notice.value = zipSummary(res)
+    const prefer = res.kind === 'world' ? res.world_id : activeId.value
+    await loadWorlds(prefer || undefined)
+  } catch (e) {
+    error.value = (e as ApiError).message ?? 'zip 导入失败'
+  } finally {
+    importingZip.value = false
+  }
+}
+
 async function createWorld() {
   if (creating.value) return
   const id = newId.value.trim()
@@ -241,7 +303,7 @@ onMounted(() => {
       <div class="head-left">
         <p class="eyebrow">WORLDBOOK</p>
         <h1 class="page-title">世界书</h1>
-        <p class="page-sub">每个世界一个文件夹：世界观 md 与 cards/*.sik 同目录，可新建世界、导入 md、翻阅条目</p>
+        <p class="page-sub">每个世界一个文件夹：世界观 md 与 cards/*.sik 同目录，可新建世界、导入 md 或 .zip（世界包 / 角色卡包）、翻阅条目</p>
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" @click="showCreate = !showCreate">
@@ -305,6 +367,16 @@ onMounted(() => {
             />
             <button class="btn btn-primary" :disabled="importing || !activeId" @click="pickFile">
               {{ importing ? '导入中…' : '导入 .md' }}
+            </button>
+            <input
+              ref="zipInput"
+              type="file"
+              accept=".zip"
+              class="hidden-file"
+              @change="onPickZip"
+            />
+            <button class="btn btn-ghost" :disabled="importingZip" @click="pickZip">
+              {{ importingZip ? '解包中…' : '导入 .zip' }}
             </button>
           </div>
         </div>

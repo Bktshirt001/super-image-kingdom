@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from src.api.routes import converter, game, session, settings_api, sik, snapshot, world
+from src.api.routes import converter, game, importer, session, settings_api, sik, snapshot, world
 from src.api.ws import router as ws_router
 from src.core import db
 from src.core.di import get_container
@@ -115,6 +115,7 @@ app.include_router(game.router)
 app.include_router(snapshot.router)
 app.include_router(sik.router)
 app.include_router(converter.router)
+app.include_router(importer.router)
 app.include_router(world.router)
 app.include_router(settings_api.router)
 app.include_router(ws_router)

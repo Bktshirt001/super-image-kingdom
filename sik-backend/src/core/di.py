@@ -23,6 +23,7 @@ from src.persistence.sqlite_timeline_repo import SqliteTimelineRepo
 from src.services.character_service.service import CharacterService
 from src.services.attention_service.service import AttentionService
 from src.services.converter_service.service import ConverterService
+from src.services.importer_service.service import ZipImporter
 from src.services.memory_service.service import MemoryService
 from src.services.narrative_service.service import NarrativeService
 from src.services.sik_service.service import SikService
@@ -59,6 +60,7 @@ class Container:
         self.space = SpaceService(self.space_repo)
         self.sik = SikService(self.sik_repo, self.settings.worlds_dir)
         self.converter = ConverterService(self.sik, self.sik_repo, world=self.world)
+        self.importer = ZipImporter(self.world, self.sik)
         self.snapshots = SnapshotService(
             self.snapshot_repo,
             session_repo=self.session_repo,

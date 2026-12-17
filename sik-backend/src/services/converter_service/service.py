@@ -151,6 +151,28 @@ def _parse_charx(data: bytes) -> dict[str, Any]:
     return obj
 
 
+def parse_external_card(filename: str, data: bytes) -> tuple[SikCard, dict[str, Any]]:
+    """解析外部酒馆卡（PNG chara/ccv3、charx、酒馆 JSON）→ SIK 标准卡。
+
+    转换任务与 zip 导入共用这条解析路径；`.sik` 容器不在这里处理。
+    """
+    lower = filename.lower()
+    if is_png(data):
+        keyword, root = extract_png_card(data)
+        card = convert_st_card(root, format="png", keyword=keyword, filename=filename)
+        return card, {"format": "png", "keyword": keyword}
+    if data[:4] == b"PK\x03\x04":
+        card = convert_st_card(_parse_charx(data), format="charx", filename=filename)
+        return card, {"format": "charx"}
+    if lower.endswith(".sik"):
+        raise AppError(E_UNSUPPORTED_SPEC, "这是 .sik 卡，请用「导入 .sik」")
+    stripped = data[3:] if data[:3] == b"\xef\xbb\xbf" else data.lstrip()
+    if stripped[:1] in (b"{", b"["):
+        card = convert_st_card(_parse_json(data), format="json", filename=filename)
+        return card, {"format": "json"}
+    raise AppError(E_UNSUPPORTED_SPEC, "不支持的文件格式（支持 PNG / JSON / charx）")
+
+
 class ConverterService:
     """酒馆卡转换：上传解析 + 任务状态 + 确认入库。"""
 
@@ -188,21 +210,7 @@ class ConverterService:
 
     # ---- 解析 ----
     def _parse(self, filename: str, data: bytes) -> tuple[SikCard, dict[str, Any]]:
-        lower = filename.lower()
-        if is_png(data):
-            keyword, root = extract_png_card(data)
-            card = convert_st_card(root, format="png", keyword=keyword, filename=filename)
-            return card, {"format": "png", "keyword": keyword}
-        if data[:4] == b"PK\x03\x04":
-            card = convert_st_card(_parse_charx(data), format="charx", filename=filename)
-            return card, {"format": "charx"}
-        if lower.endswith(".sik"):
-            raise AppError(E_UNSUPPORTED_SPEC, "这是 .sik 卡，请用「导入 .sik」")
-        stripped = data[3:] if data[:3] == b"\xef\xbb\xbf" else data.lstrip()
-        if stripped[:1] in (b"{", b"["):
-            card = convert_st_card(_parse_json(data), format="json", filename=filename)
-            return card, {"format": "json"}
-        raise AppError(E_UNSUPPORTED_SPEC, "不支持的文件格式（支持 PNG / JSON / charx）")
+        return parse_external_card(filename, data)
 
     # ---- 公开 API ----
     async def upload(self, filename: str, data: bytes) -> dict[str, Any]:

@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import { converterApi, sikApi, type ConverterTask, type SikCard, type SikCardMeta } from '../../api/endpoints/sik'
 import { worldApi, type WorldRow } from '../../api/endpoints/world'
+import { importerApi, type ZipImportResult } from '../../api/endpoints/importer'
 import type { ApiError } from '../../api/http'
 import { useEsc } from '../../composables/useEsc'
 
@@ -126,14 +127,34 @@ async function onPickFile(ev: Event) {
   if (!file) return
   const lower = file.name.toLowerCase()
   const isSik = lower.endsWith('.sik')
-  if (!isSik && !/\.(png|json|charx)$/.test(lower)) {
-    error.value = '支持 .sik / .png / .json / .charx'
+  const isZip = lower.endsWith('.zip')
+  if (!isSik && !isZip && !/\.(png|json|charx)$/.test(lower)) {
+    error.value = '支持 .sik / .png / .json / .charx / .zip'
     return
   }
   importing.value = true
   error.value = ''
   notice.value = ''
   try {
+    if (isZip) {
+      const res = await importerApi.importZip(file, {
+        target_world: importWorld.value,
+      })
+      if (res.errors.length) {
+        const shown = res.errors
+          .slice(0, 3)
+          .map((e) => `${e.file}：${e.message}`)
+          .join('；')
+        error.value =
+          res.errors.length > 3
+            ? `${shown} 等 ${res.errors.length} 条问题`
+            : shown
+      }
+      notice.value = cardZipSummary(res)
+      await load()
+      if (res.kind === 'world') importWorld.value = res.world_id
+      return
+    }
     if (isSik) {
       await sikApi.importFile(file, importWorld.value)
       await load()
@@ -152,6 +173,24 @@ async function onPickFile(ev: Event) {
   } finally {
     importing.value = false
   }
+}
+
+function cardZipSummary(res: ZipImportResult): string {
+  const parts: string[] = []
+  if (res.kind === 'world') {
+    const verb = res.world_created ? '已新建' : '已更新'
+    parts.push(`${verb}世界「${res.world?.name || res.world_id}」（${res.world_id}）`)
+    if (res.md_imported.length) parts.push(`世界书 ${res.md_imported.length} 篇`)
+  }
+  const okCards = res.cards.filter((c) => c.ok !== false).length
+  const dup = res.cards.filter((c) => c.ok !== false && c.duplicate).length
+  if (okCards) {
+    parts.push(`导入 ${okCards} 张角色卡${dup ? `（其中 ${dup} 张已存在）` : ''}`)
+  } else if (res.kind === 'cards') {
+    parts.push('没有导入新的角色卡')
+  }
+  if (res.skipped.length) parts.push(`跳过 ${res.skipped.length} 个文件`)
+  return parts.join('，')
 }
 
 function stemOf(filename: string) {
@@ -318,7 +357,7 @@ function rows(card: SikCard) {
         <p class="eyebrow">CHARACTERS</p>
         <h1 class="page-title">角色卡</h1>
         <p class="page-sub">
-          {{ activeCount }} 张角色卡 · 按世界分文件夹：data/worlds/&lt;世界&gt;/cards/*.sik · 导入支持 .sik / PNG / JSON / .charx
+          {{ activeCount }} 张角色卡 · 按世界分文件夹：data/worlds/&lt;世界&gt;/cards/*.sik · 导入支持 .sik / PNG / JSON / .charx / .zip
         </p>
       </div>
       <div class="head-actions">
@@ -330,7 +369,7 @@ function rows(card: SikCard) {
         <input
           ref="fileInput"
           type="file"
-          accept=".sik,.png,.json,.charx"
+          accept=".sik,.png,.json,.charx,.zip"
           class="hidden-file"
           @change="onPickFile"
         />
@@ -346,7 +385,7 @@ function rows(card: SikCard) {
 
     <div v-else-if="!items.length" class="empty">
       <div class="empty-sigil">◇</div>
-      <p>卡库是空的。导入一份 .sik 卡片，或者带角色卡的 PNG / 酒馆卡 JSON / .charx。</p>
+      <p>卡库是空的。导入一份 .sik 卡片，或者带角色卡的 PNG / 酒馆卡 JSON / .charx / .zip（角色卡包或世界包）。</p>
     </div>
 
     <template v-else>

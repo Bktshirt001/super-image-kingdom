@@ -1,0 +1,1 @@
+import{h as i}from"./http-C2KXVVz5.js";const p={importZip:(t,r={})=>{const e=new FormData;return e.append("file",t),r.world_id&&e.append("world_id",r.world_id),r.target_world&&e.append("target_world",r.target_world),e.append("overwrite",r.overwrite?"true":"false"),i.post("/import/zip",e)}};export{p as i};

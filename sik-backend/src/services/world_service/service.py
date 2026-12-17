@@ -255,27 +255,29 @@ class WorldService:
 
     # ---- 写：新建世界 / 导入 md ----
     def create_world(self, world_id: str, name: str = "",
-                     default_scene: str = "", style: str = "") -> dict:
+                     default_scene: str = "", style: str = "",
+                     starter: bool = True) -> dict:
         wid = check_world_id(world_id)
         path = self._world_path(wid)
         if path.exists():
             raise AppError(E_BAD_REQUEST, f"世界已存在：{wid}")
         (path / "cards").mkdir(parents=True, exist_ok=True)
         title = (name or wid).strip()[:60]
-        starter = (
-            "---\n"
-            f"title: {title}\n"
-            f"world: {title}\n"
-            "importance: 5\n"
-            "tags: [世界, 设定]\n"
-            "---\n"
-            f"# {title}\n\n"
-            "## 世界基调\n"
-            "（写下这个世界的基本规则：魔力、势力、地理、货币、时间……）\n\n"
-            "## 主要地点\n"
-            "（写下地点的名字与氛围；`##` 标题会被切成一则世界书条目。）\n"
-        )
-        (path / STARTER_MD_NAME).write_text(starter, encoding="utf-8", newline="\n")
+        if starter:
+            template = (
+                "---\n"
+                f"title: {title}\n"
+                f"world: {title}\n"
+                "importance: 5\n"
+                "tags: [世界, 设定]\n"
+                "---\n"
+                f"# {title}\n\n"
+                "## 世界基调\n"
+                "（写下这个世界的基本规则：魔力、势力、地理、货币、时间……）\n\n"
+                "## 主要地点\n"
+                "（写下地点的名字与氛围；`##` 标题会被切成一则世界书条目。）\n"
+            )
+            (path / STARTER_MD_NAME).write_text(template, encoding="utf-8", newline="\n")
         # 世界配置：换游戏 / 换场景只改这个文件（或走 POST /api/worlds）
         config = {
             "name": title,
@@ -290,8 +292,12 @@ class WorldService:
         self._cache.pop(str(path), None)
         self._config_cache.pop(str(path), None)
         row = self._describe_world(path)
-        assert row is not None
-        return row
+        return row or {
+            "world_id": wid, "name": title,
+            "default_scene": config["default_scene"], "style": config["style"],
+            "file_count": 0, "entry_count": 0, "core_count": 0, "card_count": 0,
+            "updated_at": "",
+        }
 
     def update_world_config(self, world_id: str, *,
                             name: str | None = None,

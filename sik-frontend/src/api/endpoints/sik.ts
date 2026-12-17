@@ -10,6 +10,7 @@ export interface SikCardMeta {
   tags: string[]
   world_id: string
   created_at: string
+  has_avatar?: boolean
 }
 
 export interface SikMeta {

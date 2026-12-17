@@ -12,11 +12,14 @@
 
 当前时刻：{{ time }}（{{ period }}），这段时间过去了 {{ elapsed_min }} 分钟。
 场景：{{ scene }}
+{% if lore %}
+{{ lore }}
+{% endif %}
 近期发展：
 {{ hot }}
 
 在场角色（只能从这里挑 char_id）：
-{% if briefs %}{% for b in briefs %}- char_id={{ b.char_id }} name={{ b.name }} identity={{ b.identity }} style={{ b.speech_style }}{% if b.mood and b.mood != '未知' %} 此刻情绪={{ b.mood }}{% endif %}{% if b.holdings %} 身上带着={{ b.holdings }}{% endif %}
+{% if briefs %}{% for b in briefs %}- char_id={{ b.char_id }} name={{ b.name }} identity={{ b.identity }}{% if b.appearance and b.appearance != '未知' %} 外貌={{ b.appearance }}{% endif %} style={{ b.speech_style }}{% if b.mood and b.mood != '未知' %} 此刻情绪={{ b.mood }}{% endif %}{% if b.holdings %} 身上带着={{ b.holdings }}{% endif %}
 {% endfor %}{% else %}（这个区域没有角色：只写环境变化与远处传来的动静，不要出现任何 char_id）
 {% endif %}
 

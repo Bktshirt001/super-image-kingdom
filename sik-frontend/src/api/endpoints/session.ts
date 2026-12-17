@@ -117,6 +117,7 @@ export interface SessionEvent {
 
 export interface CharacterStatus {
   char_id: string
+  card_id?: string | null
   name: string
   identity: string
   tier: string
@@ -137,6 +138,7 @@ export const sessionApi = {
     demo?: boolean
     world_id?: string | null
     cards?: string[]
+    opening?: boolean
   }) => http.post<never, SessionRow>('/sessions', payload),
   list: (worldId?: string) =>
     http.get<never, SessionRow[]>('/sessions', {

@@ -44,6 +44,7 @@ class CharacterService:
             name=state.name or state.char_id,
             tier=state.tier,
             identity=short(profile.get("identity", "未知"), 20),
+            appearance=short(profile.get("appearance", "未知"), 40),
             personality=short(profile.get("personality", "未知"), 40),
             speech_style=short(profile.get("speech_style", "未知"), 30),
             relation=short(profile.get("relation", "陌生"), 30),
@@ -57,6 +58,63 @@ class CharacterService:
                           limit: int = 50) -> list[CharacterState]:
         """调度用：要完整状态（tier/冷却/关系），不能只用 brief。"""
         return await self._repo.list_active(session_id, branch_id, limit=limit)
+
+    @staticmethod
+    def lore_text(states: list[CharacterState], query: str = "", *,
+                  max_entries: int = 3, max_examples: int = 2,
+                  max_chars: int = 700) -> str:
+        """把角色卡 lore 正文与对话示例压成 prompt 块：命中的优先，否则按优先级取前几条。"""
+        q = (query or "").lower()
+        entries: list[tuple[int, int, int, str, str, str]] = []
+        for state in states:
+            profile = CharacterService.profile_dict(state)
+            name = state.name or state.char_id
+            raw_lore = profile.get("lore")
+            if not isinstance(raw_lore, list):
+                continue
+            for idx, item in enumerate(raw_lore):
+                if not isinstance(item, dict):
+                    continue
+                content = str(item.get("content") or "").strip()
+                if not content:
+                    continue
+                keys = item.get("keys") if isinstance(item.get("keys"), list) else []
+                key_words = [str(k).strip().lower() for k in keys if str(k).strip()]
+                hits = sum(1 for k in key_words if k and k in q)
+                try:
+                    priority = int(item.get("priority", 10))
+                except (TypeError, ValueError):
+                    priority = 10
+                title = str(item.get("title") or "").strip()
+                entries.append((hits, priority, idx, name, title, content))
+        matched = [e for e in entries if e[0] > 0]
+        pool = matched or entries
+        pool.sort(key=lambda e: (-e[0], e[1], e[2]))
+        lines: list[str] = []
+        used = 0
+        for _hits, _priority, _idx, name, title, content in pool[:max_entries]:
+            line = f"- {name}" + (f"·{title}" if title else "") + f"：{short(content, 220)}"
+            if used + len(line) > max_chars:
+                break
+            lines.append(line)
+            used += len(line)
+        examples = 0
+        for state in states:
+            profile = CharacterService.profile_dict(state)
+            example = str(profile.get("examples") or profile.get("sample") or "").strip()
+            if not example:
+                continue
+            line = f"- {state.name or state.char_id}·对话示例：{short(example, 160)}"
+            if used + len(line) > max_chars:
+                break
+            lines.append(line)
+            used += len(line)
+            examples += 1
+            if examples >= max_examples:
+                break
+        if not lines:
+            return ""
+        return "【角色设定（只在相关时自然用上，不要逐条复述；引号内是说话示例）】\n" + "\n".join(lines)
 
     async def get_briefs(self, session_id: str, branch_id: str = "main",
                          char_ids: list[str] | None = None, limit: int = 3) -> list[CharacterBrief]:
@@ -150,6 +208,16 @@ class CharacterService:
         tags = list(card.meta.tags or [])
         is_protagonist = any(t in ("主角", "protagonist", "player") for t in tags)
         interest = sorted({k for lore in card.lore if lore.enabled for k in lore.keys})
+        lore_entries = [
+            {
+                "title": lore.title,
+                "keys": list(lore.keys or []),
+                "content": lore.content,
+                "priority": lore.priority,
+            }
+            for lore in card.lore
+            if lore.enabled and str(lore.content or "").strip()
+        ]
         profile = {
             "identity": card.profile.identity,
             "appearance": card.profile.appearance,
@@ -161,6 +229,8 @@ class CharacterService:
             "talkativeness": card.profile.talkativeness,
             "roles": tags,
             "interest_tags": interest,
+            "lore": lore_entries,
+            "examples": str(card.opening.mes_example or "").strip(),
         }
         return CharacterState(
             char_id=card.meta.card_id,

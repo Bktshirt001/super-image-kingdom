@@ -37,6 +37,7 @@ class CharacterBrief(BaseModel):
     name: str
     tier: str = "supporting"
     identity: str = "未知"
+    appearance: str = "未知"
     personality: str = "未知"
     speech_style: str = "未知"
     relation: str = "未知"
@@ -47,10 +48,11 @@ class CharacterBrief(BaseModel):
     pose_hint: str = ""
 
     def to_card(self) -> str:
+        appearance = f"；外貌{self.appearance}" if self.appearance and self.appearance != "未知" else ""
         mood = f"；此刻情绪{self.mood}" if self.mood and self.mood != "未知" else ""
         holdings = f"；身上带着{'、'.join(self.holdings[:6])}" if self.holdings else ""
         return (
-            f"{self.name}（{self.identity}）：性格{self.personality}；"
+            f"{self.name}（{self.identity}）：性格{self.personality}{appearance}；"
             f"说话风格{self.speech_style}；与主角关系{self.relation}{mood}{holdings}"
         )
 

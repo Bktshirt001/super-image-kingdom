@@ -11,10 +11,13 @@
 
 在场角色（只能用这些 char_id）：
 {% for c in candidates -%}
-- char_id={{ c.char_id }} name={{ c.name }} identity={{ c.identity }} style={{ c.speech_style }}{% if c.mood and c.mood != '未知' %} 此刻情绪={{ c.mood }}{% endif %}{% if c.holdings %} 身上带着={{ c.holdings }}{% endif %}
+- char_id={{ c.char_id }} name={{ c.name }} identity={{ c.identity }}{% if c.appearance and c.appearance != '未知' %} 外貌={{ c.appearance }}{% endif %} style={{ c.speech_style }}{% if c.mood and c.mood != '未知' %} 此刻情绪={{ c.mood }}{% endif %}{% if c.holdings %} 身上带着={{ c.holdings }}{% endif %}
 {% endfor %}
 世界基调：{{ core }}
 场景：{{ scene }}
+{% if lore %}
+{{ lore }}
+{% endif %}
 
 近期发展：
 {{ hot }}

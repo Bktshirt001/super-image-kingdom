@@ -113,6 +113,19 @@ def _with_round_context(base: str, segments: list) -> str:
     return f"{base}\n\n{block}" if base else block
 
 
+def _attach_avatar_refs(segments: list, states: list[CharacterState]) -> list:
+    """给带卡角色的台词挂上头像地址（前端气泡会取 /api/sik/<card_id>/avatar）。"""
+    card_of = {s.char_id: s.card_id for s in states if s.card_id}
+    out: list = []
+    for seg in segments:
+        if isinstance(seg, SpeechSegment) and not seg.avatar_ref:
+            card_id = card_of.get(seg.char_id)
+            if card_id:
+                seg = seg.model_copy(update={"avatar_ref": f"/api/sik/{card_id}/avatar"})
+        out.append(seg)
+    return out
+
+
 class NarrativeService:
     def __init__(
         self,
@@ -201,6 +214,7 @@ class NarrativeService:
             ctx_text = (f"{ctx_text}\n\n【世界观相关】\n{lines}" if ctx_text
                         else f"【世界观相关】\n{lines}")
         states = await self._characters.list_states(session_id, branch_id, limit=POOL_MAX)
+        lore_text = self._character_lore(states, f"{user_input} {scene_text}")
         recent_speeches = await self._memory.recent_speech_texts(session_id, branch_id, n=3)
 
         # 2.5) 听觉空间：区域图（按场景复用）+ 角色位置（按存档）
@@ -251,10 +265,11 @@ class NarrativeService:
             narratives, speeches = await asyncio.gather(
                 narrative_task.run(client, ctx_text=loop_ctx, core=core,
                                    scene=scene_text, story_time=new_time, user_input=user_input,
-                                   passive=passive_briefs, on_partial=narrative_partial),
+                                   passive=passive_briefs, lore_text=lore_text,
+                                   on_partial=narrative_partial),
                 speech_task.run(client, candidates=speaker_briefs, ctx_text=loop_ctx,
                                 core=core, scene=scene_text, user_input=user_input,
-                                on_partial=speech_partial),
+                                lore_text=lore_text, on_partial=speech_partial),
             )
 
             segments, round_dropped = orchestrate(narratives, speeches)
@@ -298,6 +313,7 @@ class NarrativeService:
         )
         if player_segment is not None:
             collected = [player_segment, *collected]
+        collected = _attach_avatar_refs(collected, states)
 
         # 5) 落库：seq 连续，story_min 统一为本轮结束时刻
         seq = await self._memory_repo.next_seq(session_id, branch_id)
@@ -467,6 +483,7 @@ class NarrativeService:
         )
 
         states = await self._characters.list_states(session_id, branch_id, limit=POOL_MAX)
+        lore_text = self._character_lore(states, scene_text)
         location_id = (scene or "default_scene").strip()
         protagonist = session.get("protagonist_id") or "player"
         npc_states = [s for s in states if s.char_id != protagonist]
@@ -512,6 +529,7 @@ class NarrativeService:
                 ctx_text=ctx_text,
                 briefs=briefs,
                 audible=audible,
+                lore_text=lore_text,
                 on_partial=tick_partial,
             )
             if not segments:
@@ -543,6 +561,7 @@ class NarrativeService:
 
         if not collected:
             collected = [closing_narrative(TICK_SILENCE_TEXT)]
+        collected = _attach_avatar_refs(collected, states)
 
         # 4) 落库（seq 连续，story_min 统一为本段结束时刻）
         seq = await self._memory_repo.next_seq(session_id, branch_id)
@@ -673,6 +692,16 @@ class NarrativeService:
                 "prompt_tokens_est": estimate_tokens(ctx_text),
             },
         }
+
+    def _character_lore(self, states: list[CharacterState], query: str) -> str:
+        """角色卡 lore 正文 / 对话示例 → prompt 块（老测试的假 characters 无此方法时返回空）。"""
+        builder = getattr(self._characters, "lore_text", None)
+        if builder is None:
+            return ""
+        try:
+            return builder(states, query)
+        except Exception:  # noqa: BLE001 - 设定注入失败不能拦生成
+            return ""
 
     async def _update_growth(
         self,

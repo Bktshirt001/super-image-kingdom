@@ -19,6 +19,13 @@ const detail = ref<SikCard | null>(null)
 const pendingDelete = ref<SikCardMeta | null>(null)
 const deleting = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+const brokenAvatars = ref<Record<string, boolean>>({})
+function avatarUrl(cardId: string): string {
+  return `/api/sik/${encodeURIComponent(cardId)}/avatar`
+}
+function markAvatarBroken(cardId: string): void {
+  brokenAvatars.value = { ...brokenAvatars.value, [cardId]: true }
+}
 
 const conv = ref<ConverterTask | null>(null)
 const convMode = ref<'ready' | 'illustration' | null>(null)
@@ -399,7 +406,15 @@ function rows(card: SikCard) {
         </header>
         <ul class="grid">
           <li v-for="c in g.rows" :key="c.card_id" class="card" @click="openCard(c)">
-            <div class="avatar">{{ c.name.slice(0, 1) }}</div>
+            <div class="avatar">
+              <img
+                v-if="c.has_avatar && !brokenAvatars[c.card_id]"
+                :src="avatarUrl(c.card_id)"
+                :alt="c.name"
+                @error="markAvatarBroken(c.card_id)"
+              />
+              <span v-else>{{ c.name.slice(0, 1) }}</span>
+            </div>
             <div class="c-main">
               <h2>{{ c.name }}</h2>
               <p class="identity">{{ details[c.card_id]?.profile.identity || '—' }}</p>
@@ -423,7 +438,18 @@ function rows(card: SikCard) {
         <div v-if="detail" class="mask" @click.self="detail = null">
           <div class="dialog" role="dialog" aria-modal="true">
             <header class="d-head">
-              <h2>{{ detail.meta.name }}</h2>
+              <div class="d-title">
+                <div class="avatar">
+                  <img
+                    v-if="detail.assets?.avatar && !brokenAvatars[detail.meta.card_id]"
+                    :src="avatarUrl(detail.meta.card_id)"
+                    :alt="detail.meta.name"
+                    @error="markAvatarBroken(detail.meta.card_id)"
+                  />
+                  <span v-else>{{ detail.meta.name.slice(0, 1) }}</span>
+                </div>
+                <h2>{{ detail.meta.name }}</h2>
+              </div>
               <button class="x" aria-label="关闭" @click="detail = null">✕</button>
             </header>
             <div class="d-body">
@@ -689,11 +715,25 @@ function rows(card: SikCard) {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   background: var(--surface-3);
   border: 1px solid var(--accent-line);
   color: var(--accent);
   font-family: var(--font-display);
   font-size: 18px;
+}
+
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.d-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 
 .c-main {

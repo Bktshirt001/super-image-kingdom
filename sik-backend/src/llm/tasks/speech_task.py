@@ -19,6 +19,7 @@ async def run(
     core: str,
     scene: str,
     user_input: str,
+    lore_text: str = "",
     on_partial: PartialCallback | None = None,
 ) -> list[SpeechSegment]:
     if not candidates:
@@ -29,10 +30,12 @@ async def run(
         "speech.j2",
         candidates=[{
             "char_id": c.char_id, "name": c.name, "identity": c.identity,
+            "appearance": c.appearance,
             "speech_style": c.speech_style,
             "mood": c.mood, "holdings": "、".join(c.holdings[:6]),
         } for c in candidates],
         core=core, scene=scene, hot=ctx_text or "（无）", input=user_input,
+        lore=lore_text,
     )
     content = await complete_json(
         client,

@@ -12,7 +12,9 @@ from src.core.di import Container
 from src.core.exceptions import (E_BAD_REQUEST, E_SESSION_NOT_FOUND, E_SIK_NO_CARD,
                                  AppError, NotFoundError)
 from src.core.schemas.common import StoryTime
+from src.core.schemas.segment import StoredSegment
 from src.services.character_service.service import CharacterService
+from src.services.narrative_service.opening import build_opening_segments
 from src.utils.world_paths import check_world_id
 
 router = APIRouter(prefix="/api/sessions", tags=["session"])
@@ -23,6 +25,7 @@ class CreateSessionIn(BaseModel):
     world_id: str | None = "demo"
     demo: bool = False
     cards: list[str] = Field(default_factory=list, description=".sik 卡 id，创建时直接上场")
+    opening: bool = Field(default=True, description="把角色卡的 first_mes 自动发成开场片段")
 
 
 class AttachCardIn(BaseModel):
@@ -86,12 +89,44 @@ async def create_session(body: CreateSessionIn, c: Container = Depends(container
     attached = []
     for card_id in card_ids:
         attached.append(await _attach_card(c, session_id, card_id, world_id=world_id))
+    # 开场白：角色卡的 first_mes 自动发成开场片段（用 0 分钟的「开场」节点）
+    opening_segments = 0
+    if body.opening and card_ids:
+        cards = []
+        for card_id in card_ids:
+            try:
+                cards.append(await c.sik.get_card(card_id))
+            except Exception:  # noqa: BLE001 - 某张卡读不到不应让开局失败
+                continue
+        segments = build_opening_segments(cards)
+        if segments:
+            node = await c.timeline.commit_turn(
+                session_id, StoryTime.from_minutes(0), 0, "开场",
+                c.world.default_scene(world_id) or None,
+            )
+            seq = await c.memory_repo.next_seq(session_id, "main")
+            stored = [
+                StoredSegment(
+                    seg_id=f"seg_{uuid.uuid4().hex[:12]}",
+                    session_id=session_id,
+                    branch_id="main",
+                    node_id=node.node_id,
+                    seq=seq + i,
+                    story_min=0,
+                    segment=seg,
+                )
+                for i, seg in enumerate(segments)
+            ]
+            await c.memory.append_turn_segments(session_id, "main", stored)
+            opening_segments = len(segments)
     # attach 可能把 protagonist_id 改成了卡里的主角，重新读一次再返回
     fresh = await c.session_repo.get(session_id)
     if fresh is not None:
         session = fresh
     if attached:
         session["cards"] = attached
+    if opening_segments:
+        session["opening_segments"] = opening_segments
     return session
 
 
@@ -182,6 +217,7 @@ async def list_characters(session_id: str, c: Container = Depends(container)) ->
         profile = CharacterService.profile_dict(s)
         items.append({
             "char_id": s.char_id,
+            "card_id": s.card_id,
             "name": s.name or s.char_id,
             "identity": profile.get("identity", ""),
             "tier": s.tier,

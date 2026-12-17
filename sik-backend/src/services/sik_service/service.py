@@ -335,7 +335,14 @@ class SikService:
         if self._repo is None:
             return []
         wid = check_world_id(world_id) if world_id else None
-        return await self._repo.list_cards(query, limit, world_id=wid)
+        items = await self._repo.list_cards(query, limit, world_id=wid)
+        for item in items:
+            try:
+                card, _ = unpack(Path(item["file_path"]).read_bytes())
+                item["has_avatar"] = bool(card.assets.avatar)
+            except Exception:  # noqa: BLE001 - 列表不应因一张坏卡整体失败
+                item["has_avatar"] = False
+        return items
 
     async def meta_of(self, card_id: str) -> dict[str, Any] | None:
         if self._repo is None:
@@ -349,6 +356,27 @@ class SikService:
         data = Path(meta["file_path"]).read_bytes()
         card, _assets = unpack(data)
         return card
+
+    async def avatar_bytes(self, card_id: str) -> tuple[bytes, str] | None:
+        """取卡内头像字节与媒体类型；无头像返回 None。"""
+        meta = await self._repo.get_card_meta(card_id) if self._repo else None
+        if not meta:
+            raise AppError(E_SIK_NO_CARD, "卡不存在")
+        data = Path(meta["file_path"]).read_bytes()
+        card, assets = unpack(data)
+        name = card.assets.avatar
+        if not name or name not in assets:
+            return None
+        blob = assets[name]
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            media = "image/png"
+        elif blob[:3] == b"\xff\xd8\xff":
+            media = "image/jpeg"
+        elif blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+            media = "image/webp"
+        else:
+            media = "application/octet-stream"
+        return blob, media
 
     async def delete_card(self, card_id: str) -> bool:
         if self._repo is None:

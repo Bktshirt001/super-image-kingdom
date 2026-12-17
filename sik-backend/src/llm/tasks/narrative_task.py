@@ -21,6 +21,7 @@ async def run(
     story_time: StoryTime,
     user_input: str,
     passive: list[CharacterBrief] | None = None,
+    lore_text: str = "",
     on_partial: PartialCallback | None = None,
 ) -> list[NarrativeSegment]:
     user_prompt = render(
@@ -28,9 +29,10 @@ async def run(
         core=core, time=story_time.label(), period=story_time.period(),
         scene=scene, hot=ctx_text or "（无）", input=user_input,
         passive=[{
-            "name": p.name, "identity": p.identity,
+            "name": p.name, "identity": p.identity, "appearance": p.appearance,
             "mood": p.mood, "holdings": "、".join(p.holdings[:6]),
         } for p in (passive or [])],
+        lore=lore_text,
     )
     content = await complete_json(
         client,

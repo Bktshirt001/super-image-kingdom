@@ -32,6 +32,7 @@ async def run(
     ctx_text: str,
     briefs: list[CharacterBrief],
     audible: bool = True,
+    lore_text: str = "",
     on_partial: PartialCallback | None = None,
 ) -> list[Segment]:
     user_prompt = render(
@@ -49,6 +50,7 @@ async def run(
                 "char_id": b.char_id,
                 "name": b.name,
                 "identity": b.identity,
+                "appearance": b.appearance,
                 "speech_style": b.speech_style,
                 "mood": b.mood,
                 "holdings": "、".join(b.holdings[:6]),
@@ -56,6 +58,7 @@ async def run(
             for b in briefs
         ],
         audible=audible,
+        lore=lore_text,
     )
     content = await complete_json(
         client,

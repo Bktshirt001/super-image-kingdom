@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{
   name: string
@@ -11,6 +11,14 @@ const props = defineProps<{
 }>()
 
 const initial = computed(() => props.name.trim().slice(0, 1) || '？')
+/** 头像加载失败（卡没有头像或图片损坏）时回落到首字圆标 */
+const broken = ref(false)
+watch(
+  () => props.avatar,
+  () => {
+    broken.value = false
+  },
+)
 </script>
 
 <template>
@@ -21,7 +29,7 @@ const initial = computed(() => props.name.trim().slice(0, 1) || '？')
     </p>
     <div class="row" :class="{ self: props.self }">
       <div v-if="!props.self" class="avatar">
-        <img v-if="avatar" :src="avatar" :alt="name" />
+        <img v-if="avatar && !broken" :src="avatar" :alt="name" @error="broken = true" />
         <span v-else>{{ initial }}</span>
       </div>
       <div class="body">

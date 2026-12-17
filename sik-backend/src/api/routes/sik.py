@@ -78,6 +78,22 @@ async def export_card(card_id: str, c: Container = Depends(container)) -> Respon
     )
 
 
+@router.get("/{card_id}/avatar")
+async def card_avatar(card_id: str, c: Container = Depends(container)) -> Response:
+    try:
+        found = await c.sik.avatar_bytes(card_id)
+    except AppError as exc:
+        raise NotFoundError(E_SIK_NO_CARD, "卡不存在", detail={"card_id": card_id}) from exc
+    if found is None:
+        raise NotFoundError(E_SIK_NO_CARD, "这张卡没有头像", detail={"card_id": card_id})
+    blob, media = found
+    return Response(
+        content=blob,
+        media_type=media,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @router.delete("/{card_id}")
 async def delete_card(card_id: str, c: Container = Depends(container)) -> dict:
     ok = await c.sik.delete_card(card_id)

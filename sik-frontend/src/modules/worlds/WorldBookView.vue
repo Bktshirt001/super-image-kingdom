@@ -9,6 +9,7 @@ import {
 import { sikApi, type SikCardMeta } from '../../api/endpoints/sik'
 import { importerApi, type ZipImportResult } from '../../api/endpoints/importer'
 import type { ApiError } from '../../api/http'
+import ConfirmDialog from '../../components/ConfirmDialog.vue'
 
 const worlds = ref<WorldRow[]>([])
 const activeId = ref('')
@@ -35,6 +36,8 @@ const cfgStyle = ref('')
 const cfgCards = ref<string[]>([])
 const worldCards = ref<SikCardMeta[]>([])
 const configSaving = ref(false)
+const confirmDelete = ref(false)
+const deleting = ref(false)
 
 const active = computed(() => worlds.value.find((w) => w.world_id === activeId.value) ?? null)
 
@@ -64,9 +67,13 @@ async function loadWorlds(prefer?: string) {
     const want =
       prefer ??
       (worlds.value.some((w) => w.world_id === activeId.value) ? activeId.value : '')
-    activeId.value =
-      want || worlds.value.find((w) => !w.builtin)?.world_id || worlds.value[0]?.world_id || ''
+    activeId.value = want || worlds.value[0]?.world_id || ''
     if (activeId.value) await loadEntries()
+    else {
+      entries.value = []
+      derived.value = []
+      showConfig.value = false
+    }
   } catch (e) {
     error.value = (e as ApiError).message ?? '读取世界书失败'
   } finally {
@@ -292,6 +299,40 @@ async function createWorld() {
   }
 }
 
+function exportWorld() {
+  if (!activeId.value) return
+  const link = document.createElement('a')
+  link.href = worldApi.exportUrl(activeId.value)
+  link.download = `${activeId.value}.zip`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
+
+async function deleteWorld() {
+  if (!activeId.value || deleting.value) return
+  const wid = activeId.value
+  const label = active.value?.name || wid
+  deleting.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await worldApi.remove(wid)
+    confirmDelete.value = false
+    entries.value = []
+    derived.value = []
+    showConfig.value = false
+    notice.value =
+      `已删除世界「${label}」（会话 ${res.sessions_deleted} 个、角色卡 ${res.cards_deleted} 张、` +
+      `衍生 ${res.derived_deleted} 条）`
+    await loadWorlds()
+  } catch (e) {
+    error.value = (e as ApiError).message ?? '删除世界失败'
+  } finally {
+    deleting.value = false
+  }
+}
+
 onMounted(() => {
   void loadWorlds()
 })
@@ -303,7 +344,7 @@ onMounted(() => {
       <div class="head-left">
         <p class="eyebrow">WORLDBOOK</p>
         <h1 class="page-title">世界书</h1>
-        <p class="page-sub">每个世界一个文件夹：世界观 md 与 cards/*.sik 同目录，可新建世界、导入 md 或 .zip（世界包 / 角色卡包）、翻阅条目</p>
+        <p class="page-sub">每个世界一个文件夹：世界观 md 与 cards/*.sik 同目录，可新建世界、导入 md 或 .zip（世界包 / 角色卡包）、导出世界包、翻阅条目与删除世界</p>
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost" @click="showCreate = !showCreate">
@@ -336,17 +377,17 @@ onMounted(() => {
           @click="selectWorld(w.world_id)"
         >
           <strong>{{ w.name }}</strong>
-          <span class="wid">{{ w.world_id }}<template v-if="w.builtin"> · 内置</template></span>
+          <span class="wid">{{ w.world_id }}</span>
           <span class="wmeta">{{ w.file_count }} 篇 · {{ w.entry_count }} 条 · {{ w.card_count }} 张卡</span>
         </button>
         <p v-if="loading" class="hint">读取中…</p>
-        <p v-else-if="!worlds.length" class="hint">还没有世界书。</p>
+        <p v-else-if="!worlds.length" class="hint">还没有世界书。点右上角「＋ 新建世界」或「导入 .zip」开始。</p>
       </aside>
 
       <section class="book">
         <div class="book-bar">
           <div class="book-title">
-            <h2>{{ active?.name || activeId || '选择世界' }}</h2>
+            <h2>{{ active?.name || activeId || '还没有世界' }}</h2>
             <span v-if="active" class="wid">{{ active.world_id }}</span>
           </div>
           <div class="book-actions">
@@ -378,10 +419,20 @@ onMounted(() => {
             <button class="btn btn-ghost" :disabled="importingZip" @click="pickZip">
               {{ importingZip ? '解包中…' : '导入 .zip' }}
             </button>
+            <button class="btn btn-ghost" :disabled="!activeId" @click="exportWorld">
+              导出 .zip
+            </button>
+            <button
+              class="btn btn-danger btn-sm"
+              :disabled="!activeId || deleting"
+              @click="confirmDelete = true"
+            >
+              删除世界
+            </button>
           </div>
         </div>
 
-        <section v-if="showConfig" class="config-box">
+        <section v-if="showConfig && activeId" class="config-box">
           <div class="config-grid">
             <label class="field">
               <span>显示名</span>
@@ -435,9 +486,8 @@ onMounted(() => {
 
         <div v-if="!loadingEntries && !entries.length && !derived.length" class="empty">
           <div class="empty-sigil">◇</div>
-          <p v-if="active?.builtin">
-            内置演示世界没有世界书文件。点右上角「＋ 新建世界」开一个自己的世界，
-            或者给这个世界导入 md。
+          <p v-if="!worlds.length">
+            还没有任何世界。点右上角「＋ 新建世界」创建一个自己的世界，或者导入 .zip 世界包。
           </p>
           <p v-else>这个世界还是空的。导入一份 .md（`## 标题` 会被切成条目），或者直接写进世界目录。</p>
         </div>
@@ -507,6 +557,16 @@ onMounted(() => {
         </template>
       </section>
     </div>
+
+    <ConfirmDialog
+      :open="confirmDelete"
+      :title="`删除世界「${active?.name || activeId}」？`"
+      desc="世界目录里的 md、角色卡、该世界的会话与衍生设定都会一起删除，不可恢复。"
+      confirm-text="删除"
+      danger
+      @confirm="deleteWorld"
+      @cancel="confirmDelete = false"
+    />
   </div>
 </template>
 

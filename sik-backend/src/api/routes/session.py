@@ -34,7 +34,7 @@ class AttachCardIn(BaseModel):
 
 def _ensure_world(c: Container, world_id: str | None) -> str:
     wid = check_world_id(world_id)
-    if wid != "demo" and not any(w["world_id"] == wid for w in c.world.list_worlds()):
+    if not any(w["world_id"] == wid for w in c.world.list_worlds()):
         raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
     return wid
 

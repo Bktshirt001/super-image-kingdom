@@ -61,7 +61,7 @@ const activeCount = computed(() => items.value.length)
 const sections = computed(() => {
   const byWorld = new Map<string, SikCardMeta[]>()
   for (const c of items.value) {
-    const wid = c.world_id || 'demo'
+    const wid = c.world_id || '未分组'
     const bucket = byWorld.get(wid)
     if (bucket) bucket.push(c)
     else byWorld.set(wid, [c])
@@ -100,7 +100,7 @@ async function load() {
       importWorld.value =
         worlds.value.find((x) => (x.card_count ?? 0) > 0)?.world_id ??
         worlds.value[0]?.world_id ??
-        'demo'
+        ''
     }
     const loaded: Record<string, SikCard> = {}
     await Promise.all(
@@ -139,13 +139,17 @@ async function onPickFile(ev: Event) {
     error.value = '支持 .sik / .png / .json / .charx / .zip'
     return
   }
+  if (!isZip && !importWorld.value) {
+    error.value = '还没有可用的世界。请先到「世界书」页新建世界，或导入 .zip 世界包'
+    return
+  }
   importing.value = true
   error.value = ''
   notice.value = ''
   try {
     if (isZip) {
       const res = await importerApi.importZip(file, {
-        target_world: importWorld.value,
+        target_world: importWorld.value || undefined,
       })
       if (res.errors.length) {
         const shown = res.errors
@@ -368,7 +372,13 @@ function rows(card: SikCard) {
         </p>
       </div>
       <div class="head-actions">
-        <select v-model="importWorld" class="select world-select" title="导入到哪个世界">
+        <select
+          v-model="importWorld"
+          class="select world-select"
+          title="导入到哪个世界"
+          :disabled="!worlds.length"
+        >
+          <option v-if="!worlds.length" value="">还没有世界书</option>
           <option v-for="w in worlds" :key="w.world_id" :value="w.world_id">
             {{ w.name }} · {{ w.world_id }}
           </option>

@@ -65,7 +65,7 @@ export const sikApi = {
       params: worldId ? { q, world_id: worldId } : { q },
     }),
   get: (id: string) => http.get<never, { ok: boolean; card: SikCard; path: string }>(`/sik/${id}`),
-  importFile: (file: File, worldId = 'demo') => {
+  importFile: (file: File, worldId: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('world_id', worldId)

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from src.api.deps import container
@@ -47,30 +48,12 @@ def _check_world_id(world_id: str) -> str:
 
 
 def _world_exists(c: Container, world_id: str) -> bool:
-    if world_id == "demo":
-        return True
     return any(w["world_id"] == world_id for w in c.world.list_worlds())
 
 
 @router.get("")
 async def list_worlds(c: Container = Depends(container)) -> dict:
-    scanned = {w["world_id"]: w for w in c.world.list_worlds()}
-    demo = scanned.pop("demo", None) or {
-        "world_id": "demo",
-        "name": "内置演示世界",
-        "file_count": 0,
-        "entry_count": 0,
-        "core_count": 0,
-        "card_count": 0,
-        "updated_at": "",
-    }
-    demo = {
-        **demo,
-        "builtin": True,
-        "card_count": c.world.card_count("demo"),
-    }
-    # 内置演示世界永远排第一：没有世界书时也能开局
-    items = [demo, *scanned.values()]
+    items = c.world.list_worlds()
     return {"items": items, "count": len(items)}
 
 
@@ -115,6 +98,24 @@ async def import_markdown(world_id: str, file: UploadFile = File(...),
     row = c.world.import_markdown(wid, file.filename or "entry.md", text,
                                   overwrite=overwrite)
     return {"ok": True, **row}
+
+
+@router.get("/{world_id}/export")
+async def export_world(world_id: str, c: Container = Depends(container)) -> Response:
+    wid = _check_world_id(world_id)
+    data, filename = await c.world.export_world(wid)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.delete("/{world_id}")
+async def delete_world(world_id: str, c: Container = Depends(container)) -> dict:
+    wid = _check_world_id(world_id)
+    result = await c.world.delete_world(wid)
+    return {"ok": True, **result}
 
 
 @router.get("/{world_id}/derived")

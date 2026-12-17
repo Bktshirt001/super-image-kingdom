@@ -54,7 +54,11 @@ class Container:
         # ---- 服务 ----
         self.timeline = TimelineService(self.session_repo, self.timeline_repo)
         self.memory = MemoryService(self.memory_repo, self.event_repo)
-        self.world = WorldService(derived_repo=self.world_derived_repo)
+        self.world = WorldService(
+            derived_repo=self.world_derived_repo,
+            sik_repo=self.sik_repo,
+            session_repo=self.session_repo,
+        )
         self.characters = CharacterService(self.character_repo)
         self.attention = AttentionService(self.characters)
         self.space = SpaceService(self.space_repo)

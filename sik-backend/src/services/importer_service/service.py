@@ -338,8 +338,8 @@ class ZipImporter:
         card_paths: list[str], *, target_world: str | None,
         skipped: list[dict[str, str]], file_count: int,
     ) -> dict[str, Any]:
-        wid = check_world_id(target_world or "demo")
-        if wid != "demo" and not any(w["world_id"] == wid for w in self._world.list_worlds()):
+        wid = check_world_id(target_world)
+        if not any(w["world_id"] == wid for w in self._world.list_worlds()):
             raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
         errors: list[dict[str, str]] = []
         cards = await self._import_cards(wid, by_path, card_paths, zip_name, errors, skipped)

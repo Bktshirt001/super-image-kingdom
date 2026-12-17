@@ -85,6 +85,14 @@ class SqliteSikRepo(SikRepo):
             r = await s.execute(text("DELETE FROM sik_card WHERE card_id = :cid"), {"cid": card_id})
             return bool(r.rowcount)
 
+    async def delete_world(self, world_id: str) -> int:
+        """删除某个世界的全部角色卡登记行（图片文件随世界目录一起移除）。"""
+        async with db.write_session() as s:
+            r = await s.execute(
+                text("DELETE FROM sik_card WHERE world_id = :wid"), {"wid": world_id}
+            )
+            return int(r.rowcount or 0)
+
     async def find_by_fingerprint(self, sha256: str) -> dict[str, Any] | None:
         async with db.read_session() as s:
             r = await s.execute(

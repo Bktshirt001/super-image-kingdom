@@ -57,6 +57,7 @@ def env(tmp_path: Path):
     worlds.mkdir()
     repo = SqliteSikRepo()
     world = WorldService(worlds)
+    world.create_world("demo", "测试世界")
     sik = SikService(repo, worlds)
     importer = ZipImporter(world, sik)
     try:

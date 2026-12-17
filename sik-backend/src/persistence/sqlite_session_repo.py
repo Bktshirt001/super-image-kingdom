@@ -48,9 +48,23 @@ class SqliteSessionRepo:
             return [dict(x) for x in r.mappings()]
 
     async def delete(self, session_id: str) -> bool:
+        """删除会话及其全部附属数据（片段、归档、事件、角色、位置、衍生、时间轴与快照）。"""
+        params = {"sid": session_id}
         async with db.write_session() as s:
+            for sql in (
+                "DELETE FROM hot_segment WHERE session_id = :sid",
+                "DELETE FROM segment_archive WHERE session_id = :sid",
+                "DELETE FROM event_memory WHERE session_id = :sid",
+                "DELETE FROM character_state WHERE session_id = :sid",
+                "DELETE FROM character_area WHERE session_id = :sid",
+                "DELETE FROM world_derived WHERE session_id = :sid",
+                "DELETE FROM node_snapshot WHERE node_id IN "
+                "(SELECT node_id FROM timeline_node WHERE session_id = :sid)",
+                "DELETE FROM timeline_node WHERE session_id = :sid",
+            ):
+                await s.execute(text(sql), params)
             res = await s.execute(
-                text("DELETE FROM session WHERE session_id = :sid"), {"sid": session_id}
+                text("DELETE FROM session WHERE session_id = :sid"), params
             )
             return bool(res.rowcount)
 

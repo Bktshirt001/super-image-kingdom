@@ -12,8 +12,11 @@ scope（本期）：
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import shutil
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -132,9 +135,12 @@ def _keywords(query: str) -> list[str]:
 
 
 class WorldService:
-    def __init__(self, worlds_dir: Path | str | None = None, derived_repo=None) -> None:
+    def __init__(self, worlds_dir: Path | str | None = None, derived_repo=None,
+                 sik_repo=None, session_repo=None) -> None:
         self._worlds_dir = Path(worlds_dir) if worlds_dir else settings.worlds_dir
         self._derived = derived_repo
+        self._sik = sik_repo
+        self._sessions = session_repo
         self._cache: dict[str, tuple[float, list[WorldEntry]]] = {}
         self._config_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -345,6 +351,64 @@ class WorldService:
         self._cache.pop(str(path), None)
         entries = parse_markdown(raw, name)
         return {"world_id": wid, "file": name, "entry_count": len(entries)}
+
+    # ---- 导出 / 删除整个世界 ----
+    async def export_world(self, world_id: str) -> tuple[bytes, str]:
+        """把整个世界打成 zip：world.json + 顶层 *.md + cards/*.sik。
+
+        导出的包可直接交给 `POST /api/import/zip` 重新导入（`world.json` 里带 world_id）。
+        """
+        wid = check_world_id(world_id)
+        path = self._world_path(wid)
+        row = self._describe_world(path) if path.is_dir() else None
+        if row is None:
+            raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            config = dict(self.world_config(wid))
+            config["world_id"] = wid
+            zf.writestr(
+                WORLD_CONFIG_NAME,
+                json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+            )
+            for md in sorted(path.glob("*.md")):
+                zf.write(md, md.name)
+            cards_dir = path / "cards"
+            if cards_dir.is_dir():
+                for card in sorted(cards_dir.glob("*.sik")):
+                    zf.write(card, f"cards/{card.name}")
+        return buf.getvalue(), f"{wid}.zip"
+
+    async def delete_world(self, world_id: str) -> dict[str, Any]:
+        """删除世界目录，以及它的角色卡、会话、衍生设定等关联数据。"""
+        wid = check_world_id(world_id)
+        path = self._world_path(wid)
+        row = self._describe_world(path) if path.is_dir() else None
+        if row is None:
+            raise AppError(E_BAD_REQUEST, f"世界不存在：{wid}")
+        sessions_deleted = 0
+        if self._sessions is not None:
+            sessions = await self._sessions.list(limit=500, world_id=wid)
+            for session in sessions:
+                if await self._sessions.delete(session["session_id"]):
+                    sessions_deleted += 1
+        cards_deleted = 0
+        if self._sik is not None:
+            cards_deleted = await self._sik.delete_world(wid)
+        derived_deleted = 0
+        if self._derived is not None:
+            derived_deleted = await self._derived.delete_world(wid)
+        shutil.rmtree(path, ignore_errors=False)
+        self._cache.pop(str(path), None)
+        self._config_cache.pop(str(path), None)
+        return {
+            "world_id": wid,
+            "files_removed": row["file_count"],
+            "cards_removed": row["card_count"],
+            "cards_deleted": cards_deleted,
+            "sessions_deleted": sessions_deleted,
+            "derived_deleted": derived_deleted,
+        }
 
     # ---- 衍生层（剧情推断出的新设定，人工确认后生效） ----
     async def _promoted_derived(

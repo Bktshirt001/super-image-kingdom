@@ -64,6 +64,7 @@ def env(tmp_path: Path):
     worlds.mkdir()
     repo = SqliteSikRepo()
     world = WorldService(worlds)
+    world.create_world("demo", "测试世界")
     sik = SikService(repo, worlds)
     conv = ConverterService(sik, repo, world=world, tmp_dir=tmp_path / "cvtmp")
     try:

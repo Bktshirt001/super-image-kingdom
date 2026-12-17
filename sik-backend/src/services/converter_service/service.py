@@ -202,8 +202,6 @@ class ConverterService:
             pass
 
     def _world_exists(self, world_id: str) -> bool:
-        if world_id == "demo":
-            return True
         if self._world is None:
             return True
         return any(w.get("world_id") == world_id for w in self._world.list_worlds())

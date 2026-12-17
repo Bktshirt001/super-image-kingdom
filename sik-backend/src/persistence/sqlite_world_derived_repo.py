@@ -124,6 +124,15 @@ class SqliteWorldDerivedRepo:
             )
             return [_row_to_derived(dict(x)) for x in r.mappings()]
 
+    async def delete_world(self, world_id: str) -> int:
+        """删除一个世界的全部衍生设定（删世界时调用）。"""
+        async with db.write_session() as s:
+            res = await s.execute(
+                text("DELETE FROM world_derived WHERE world_id = :wid"),
+                {"wid": world_id},
+            )
+            return int(res.rowcount or 0)
+
     async def set_status(self, wid: str, status: str) -> int:
         async with db.write_session() as s:
             res = await s.execute(

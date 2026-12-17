@@ -15,7 +15,7 @@ useEsc(
 )
 
 const title = ref('未命名冒险')
-const worldId = ref('demo')
+const worldId = ref('')
 const selected = ref<string[]>([])
 const worlds = ref<WorldRow[]>([])
 const cards = ref<SikCardMeta[]>([])
@@ -25,7 +25,7 @@ const error = ref('')
 
 const currentWorld = computed(() => worlds.value.find((w) => w.world_id === worldId.value))
 /** 只能挑当前世界的卡：客户端筛选，避免切世界时反复请求 */
-const worldCards = computed(() => cards.value.filter((c) => (c.world_id || 'demo') === worldId.value))
+const worldCards = computed(() => cards.value.filter((c) => c.world_id === worldId.value))
 
 watch(worldId, () => {
   selected.value = []
@@ -36,7 +36,7 @@ watch(
   (open) => {
     if (!open) return
     title.value = '未命名冒险'
-    worldId.value = props.initialWorldId || 'demo'
+    worldId.value = props.initialWorldId || ''
     selected.value = []
     error.value = ''
     void loadOptions()
@@ -50,7 +50,7 @@ async function loadOptions() {
     worlds.value = w.items
     cards.value = c.items
     if (!worlds.value.some((x) => x.world_id === worldId.value)) {
-      worldId.value = worlds.value[0]?.world_id ?? 'demo'
+      worldId.value = worlds.value[0]?.world_id ?? ''
     }
     selected.value = []
   } catch (e) {
@@ -68,12 +68,16 @@ function toggle(cardId: string) {
 
 async function submit() {
   if (submitting.value) return
+  if (!worldId.value) {
+    error.value = '还没有可用的世界，请先到「世界书」页新建世界或导入 .zip 世界包'
+    return
+  }
   submitting.value = true
   error.value = ''
   try {
     const row = await sessionApi.create({
       title: title.value.trim() || '未命名冒险',
-      world_id: worldId.value || null,
+      world_id: worldId.value,
       cards: selected.value,
     })
     emit('created', row)
@@ -103,13 +107,16 @@ async function submit() {
 
             <label class="field">
               <span>世界书</span>
-              <select v-model="worldId" class="select" :disabled="loading">
+              <select v-model="worldId" class="select" :disabled="loading || !worlds.length">
+                <option v-if="!worlds.length" value="">还没有世界书</option>
                 <option v-for="w in worlds" :key="w.world_id" :value="w.world_id">
                   {{ w.name }} · {{ w.world_id }}（{{ w.card_count ?? 0 }} 张卡）
                 </option>
               </select>
-              <small v-if="currentWorld" class="hint">
-                <template v-if="currentWorld.builtin">内置演示世界 · </template>
+              <small v-if="!loading && !worlds.length" class="hint">
+                还没有可用的世界。去「世界书」页新建世界，或导入 .zip 世界包，再回来开局。
+              </small>
+              <small v-else-if="currentWorld" class="hint">
                 {{ currentWorld.file_count }} 个文件 · {{ currentWorld.entry_count }} 条设定 ·
                 {{ currentWorld.core_count }} 条常驻上下文 · {{ currentWorld.card_count ?? 0 }} 张卡
               </small>
@@ -149,7 +156,11 @@ async function submit() {
 
           <footer class="d-foot">
             <button class="btn btn-ghost" @click="emit('close')">取消</button>
-            <button class="btn btn-primary" :disabled="submitting || loading" @click="submit">
+            <button
+              class="btn btn-primary"
+              :disabled="submitting || loading || !worldId"
+              @click="submit"
+            >
               {{ submitting ? '创建中…' : '开始故事' }}
             </button>
           </footer>

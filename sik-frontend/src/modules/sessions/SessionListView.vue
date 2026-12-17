@@ -45,7 +45,7 @@ onMounted(() => {
 const groups = computed(() => {
   const byWorld = new Map<string, SessionRow[]>()
   for (const s of store.items) {
-    const wid = s.world_id || 'demo'
+    const wid = s.world_id || '未分组'
     const bucket = byWorld.get(wid)
     if (bucket) bucket.push(s)
     else byWorld.set(wid, [s])

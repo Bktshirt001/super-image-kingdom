@@ -22,8 +22,6 @@ MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
 def _world_exists(c: Container, world_id: str) -> bool:
-    if world_id == "demo":
-        return True
     return any(w["world_id"] == world_id for w in c.world.list_worlds())
 
 

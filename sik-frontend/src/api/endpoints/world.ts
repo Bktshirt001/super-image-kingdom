@@ -8,7 +8,6 @@ export interface WorldRow {
   core_count: number
   card_count: number
   updated_at: string
-  builtin?: boolean
 }
 
 export interface WorldEntry {
@@ -75,4 +74,18 @@ export const worldApi = {
       form,
     )
   },
+  exportUrl: (worldId: string) => `/api/worlds/${encodeURIComponent(worldId)}/export`,
+  remove: (worldId: string) =>
+    http.delete<
+      never,
+      {
+        ok: boolean
+        world_id: string
+        files_removed: number
+        cards_removed: number
+        cards_deleted: number
+        sessions_deleted: number
+        derived_deleted: number
+      }
+    >(`/worlds/${worldId}`),
 }

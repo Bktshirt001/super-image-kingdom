@@ -31,18 +31,10 @@ export const useSessionStore = defineStore('session', () => {
     return row
   }
 
-  async function createDemo() {
-    return create({ title: '酒馆的一夜', demo: true, world_id: 'demo' })
-  }
-
-  async function createBlank(title = '未命名冒险') {
-    return create({ title, world_id: 'demo' })
-  }
-
   async function remove(id: string) {
     await sessionApi.remove(id)
     await load()
   }
 
-  return { items, loading, error, load, create, createDemo, createBlank, remove }
+  return { items, loading, error, load, create, remove }
 })
